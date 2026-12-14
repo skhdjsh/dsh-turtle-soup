@@ -5,8 +5,8 @@
     "zh": "海龟汤题库"
   },
   "description": {
-    "en": "Ships 100 puzzles: filtered draws, hints, pause, scoring with ranks, ratings, and submission review.",
-    "zh": "内置 100 道题，抽题点单、提示与暂停、计分与段位、评分赞踩，还能审投稿入库。"
+    "en": "Ships 100 puzzles: filtered draws, hints, pause, scoring with ranks, ratings, reports and difficulty self-calibration.",
+    "zh": "内置 100 道题，抽题点单、提示与暂停、计分与段位、评分赞踩、举报与难度自校准。"
   },
   "metadata": {
     "categories": {
@@ -28,8 +28,8 @@
         "zh": "海龟汤题库"
       },
       "description": {
-        "en": "Ships 100 puzzles: filtered draws, hints, pause, scoring with ranks, ratings, and submission review.",
-        "zh": "内置 100 道题，抽题点单、提示与暂停、计分与段位、评分赞踩，还能审投稿入库。"
+        "en": "Ships 100 puzzles: filtered draws, hints, pause, scoring with ranks, ratings, reports and difficulty self-calibration.",
+        "zh": "内置 100 道题，抽题点单、提示与暂停、计分与段位、评分赞踩、举报与难度自校准。"
       },
       "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIzNiIgaGVpZ2h0PSIzNiIgdmlld0JveD0iMCAwIDM2IDM2Ij4KICA8cGF0aCBkPSJNNiAxOGgyNGMwIDctNS40IDEyLTEyIDEyUzYgMjUgNiAxOHoiIGZpbGw9IiNEOEE0NkIiLz4KICA8ZWxsaXBzZSBjeD0iMTgiIGN5PSIxOCIgcng9IjEyIiByeT0iMy4yIiBmaWxsPSIjRjJEM0FCIi8+CiAgPGVsbGlwc2UgY3g9IjE4IiBjeT0iMTgiIHJ4PSI5LjIiIHJ5PSIyLjIiIGZpbGw9IiM4QzVBM0IiLz4KICA8cGF0aCBkPSJNMTMuNiAxNi40YzAtMi40IDEuOS00LjMgNC40LTQuM3M0LjQgMS45IDQuNCA0LjN6IiBmaWxsPSIjM0U3QzZBIi8+CiAgPHBhdGggZD0iTTE1LjIgMTIuOWMuNy0xLjYgMS42LTIuNSAyLjgtMi41czIuMS45IDIuOCAyLjV6IiBmaWxsPSIjM0U3QzZBIi8+Cjwvc3ZnPgo=",
       "author": "zexuan604",
@@ -53,12 +53,12 @@
       },
       "versions": [
         {
-          "version": "1.14.0",
-          "publishTimestamp": 1795022518,
+          "version": "1.15.0",
+          "publishTimestamp": 1797273275,
           "source": {
             "type": "git",
             "url": "https://github.com/skhdjsh/dsh-turtle-soup",
-            "commit": "6deb536d34fef24ecf0155626e480bcc27988d33"
+            "commit": "83bc7d4360dfcab810aecf31f0e31c1f10d83b43"
           },
           "engines": {
             "dsh": ">=0.2.2-rc.3"

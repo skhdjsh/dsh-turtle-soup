@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Turtle soup bank",
-    "description": "Ships 100 turtle-soup puzzles: draw with filters, hints and pause, scoring with ranks, community ratings; plus bank management and submissions via share codes or GitHub/Gitee issues.",
+    "description": "Ships 100 turtle-soup puzzles: filtered draws, hints and pause, scoring with ranks, ratings, reports and difficulty self-calibration; plus submission review.",
     "detail": "docs/DETAIL.md"
   }
 }
