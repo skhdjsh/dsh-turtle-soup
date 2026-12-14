@@ -50,12 +50,16 @@ PUBLIC=1 node engine/server.mjs   # 监听 0.0.0.0（给隧道或 VPS 用）
 打开 http://127.0.0.1:8800 就是手机友好的 H5：筛选开局、问答、提示、暂停、结算、评分。
 右上角可以切换三套主题：**默认**（暗色）、**大肥鱼**（海蓝）、**菲比啾比**（金白+浅蓝），选择记在浏览器本地；也可以 `?theme=phoebe` 直接指定主题。
 
+页面上还有题库搜索、本机战绩（含成就）、投稿与投稿状态查询（进待审队列，管理员审过后才入库）、每日一题、分享链接、音效开关；带 PWA manifest，可添加到手机主屏。分享链接格式：`/?puzzle=标题`（可加 `&theme=phoebe`）。
+
+**账号与管理员**：网页可注册 / 登录，登录后战绩才存进账号（不登录仍能玩，但不保存战绩）。账号支持改昵称、改密码；注册时生成一次性恢复码（只存哈希、只显示一次），忘记密码时用「找回密码」填用户名 + 恢复码 + 新密码，重置后旧恢复码失效并换新的；管理员还能在管理台直接重置某个用户的密码。首次启动引擎会自动创建管理员 `admin`，初始密码写在 `~/.dsh/turtle-soup/admin-initial.json`；也可用环境变量 `TURTLE_ADMIN_USER` / `TURTLE_ADMIN_PASSWORD` 指定。管理员登录后右上角有「🛠 管理」，可以审投稿、清举报、跑难度校准、看用户列表、重置用户密码。
+
 - 汤底**只留在服务端**，/draw 不下发，猜中才一次性返回
 - 会话按 userId 分开，多人可以同时玩
 - 评分按 userId 去重，一个人只能评一次
 - 判题和现编提示走 DeepSeek，key 从 DEEPSEEK_KEY 环境变量或 C:\dafeiyu\private\deepseek-key.txt 读
 
-接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status；账号 /auth/register /auth/login /auth/me；管理 /admin/pending /admin/review /admin/users。
+接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status；账号 /auth/register /auth/login /auth/logout /auth/me /auth/nickname /auth/password /auth/reset /auth/recovery；管理 /admin/pending /admin/review /admin/users /admin/reset-password。
 
 ## 配置
 

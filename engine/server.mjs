@@ -67,9 +67,21 @@ function checkPassword(user, password) {
 
 function publicUser(u) {
   return {
-    id: u.id, username: u.username, role: u.role, createdAt: u.createdAt,
+    id: u.id, username: u.username, nickname: u.nickname || u.username,
+    role: u.role, createdAt: u.createdAt, hasRecovery: !!u.recoveryHash,
     games: u.games || 0, solved: u.solved || 0, best: u.best || 0,
   }
+}
+
+function normalizeRecovery(code) {
+  return String(code || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase()
+}
+
+function newRecoveryCode() {
+  const raw = randomBytes(4).toString('hex').toUpperCase()
+  const code = `${raw.slice(0, 4)}-${raw.slice(4)}`
+  const { salt, hash } = hashPassword(normalizeRecovery(code))
+  return { code, salt, hash }
 }
 
 function signToken(user) {
@@ -118,7 +130,7 @@ function ensureAdmin() {
   const password = process.env.TURTLE_ADMIN_PASSWORD || randomBytes(6).toString('base64url')
   const { salt, hash } = hashPassword(password)
   data.users.push({
-    id: 'u-' + randomUUID().slice(0, 8), username, role: 'admin', salt, hash,
+    id: 'u-' + randomUUID().slice(0, 8), username, nickname: username, role: 'admin', salt, hash,
     createdAt: Date.now(), games: 0, solved: 0, best: 0, history: [],
   })
   saveUsers(data)
@@ -475,13 +487,17 @@ const server = createServer(async (req, res) => {
         return send(res, 409, { ok: false, error: '用户名已存在' })
       }
       const { salt, hash } = hashPassword(password)
+      const rec = newRecoveryCode()
       const user = {
-        id: 'u-' + randomUUID().slice(0, 8), username, role: 'user', salt, hash,
+        id: 'u-' + randomUUID().slice(0, 8), username, nickname: username, role: 'user',
+        salt, hash, recoverySalt: rec.salt, recoveryHash: rec.hash,
         createdAt: Date.now(), games: 0, solved: 0, best: 0, history: [],
       }
       data.users.push(user)
       saveUsers(data)
-      return send(res, 200, { ok: true, token: signToken(user), user: publicUser(user) })
+      return send(res, 200, {
+        ok: true, token: signToken(user), user: publicUser(user), recoveryCode: rec.code,
+      })
     }
 
     if (url.pathname === '/auth/login') {
@@ -496,6 +512,68 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === '/auth/logout') return send(res, 200, { ok: true })
+
+    if (url.pathname === '/auth/nickname') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      const nickname = String(body.nickname || '').trim()
+      if (!nickname || nickname.length > 20) return send(res, 400, { ok: false, error: '昵称 1-20 个字' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.id === u.id)
+      if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
+      user.nickname = nickname
+      saveUsers(data)
+      return send(res, 200, { ok: true, user: publicUser(user) })
+    }
+
+    if (url.pathname === '/auth/password') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      const oldPassword = String(body.oldPassword || '')
+      const newPassword = String(body.newPassword || '')
+      if (!checkPassword(u, oldPassword)) return send(res, 400, { ok: false, error: '原密码不对' })
+      if (newPassword.length < 6 || newPassword.length > 64) return send(res, 400, { ok: false, error: '新密码至少 6 位' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.id === u.id)
+      if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
+      Object.assign(user, hashPassword(newPassword))
+      saveUsers(data)
+      return send(res, 200, { ok: true, message: '密码已修改' })
+    }
+
+    if (url.pathname === '/auth/reset') {
+      const username = String(body.username || '').trim()
+      const code = normalizeRecovery(body.recoveryCode)
+      const newPassword = String(body.newPassword || '')
+      if (!username || !code) return send(res, 400, { ok: false, error: '要填用户名和恢复码' })
+      if (newPassword.length < 6 || newPassword.length > 64) return send(res, 400, { ok: false, error: '新密码至少 6 位' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.username.toLowerCase() === username.toLowerCase())
+      if (!user || !user.recoveryHash || !checkPassword({ salt: user.recoverySalt, hash: user.recoveryHash }, code)) {
+        return send(res, 400, { ok: false, error: '用户名或恢复码不对' })
+      }
+      Object.assign(user, hashPassword(newPassword))
+      const rec = newRecoveryCode()
+      user.recoverySalt = rec.salt
+      user.recoveryHash = rec.hash
+      saveUsers(data)
+      return send(res, 200, {
+        ok: true, token: signToken(user), user: publicUser(user), recoveryCode: rec.code,
+      })
+    }
+
+    if (url.pathname === '/auth/recovery') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.id === u.id)
+      if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
+      const rec = newRecoveryCode()
+      user.recoverySalt = rec.salt
+      user.recoveryHash = rec.hash
+      saveUsers(data)
+      return send(res, 200, { ok: true, recoveryCode: rec.code })
+    }
 
     if (url.pathname === '/draw') {
       const userId = userOf(req, body)
@@ -726,6 +804,19 @@ const server = createServer(async (req, res) => {
       writeJson(pendingPath(), pending)
       markSubmission(item.puzzle.title, 'rejected', body.reason)
       return send(res, 200, { ok: true, done: `驳回了《${item.puzzle.title}》。`, title: item.puzzle.title })
+    }
+
+    if (url.pathname === '/admin/reset-password') {
+      if (!requireAdmin(req, res)) return
+      const username = String(body.username || '').trim()
+      const data = loadUsers()
+      const user = data.users.find((u) => u.username.toLowerCase() === username.toLowerCase())
+      if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
+      const newPassword = String(body.newPassword || '') || randomBytes(6).toString('base64url')
+      if (newPassword.length < 6 || newPassword.length > 64) return send(res, 400, { ok: false, error: '密码至少 6 位' })
+      Object.assign(user, hashPassword(newPassword))
+      saveUsers(data)
+      return send(res, 200, { ok: true, username: user.username, password: newPassword })
     }
 
     if (url.pathname === '/report') {

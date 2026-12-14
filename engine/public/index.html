@@ -479,6 +479,15 @@
       <div id="adminCal" class="hint-box"></div>
     </div>
     <div class="rate-box"><div class="rate-label">用户</div><div id="adminUsers" class="hint-box"></div></div>
+    <div class="rate-box">
+      <div class="rate-label">重置用户密码</div>
+      <div class="ask-row">
+        <input type="text" id="admResetUser" placeholder="用户名" maxlength="20">
+        <input type="text" id="admResetPass" placeholder="新密码（留空随机）" maxlength="64">
+        <button class="ghost" id="btnAdmReset" type="button">重置</button>
+      </div>
+      <div id="adminResetBox" class="hint-box"></div>
+    </div>
   </div>
 </div>
 
@@ -800,7 +809,7 @@ function openHistory() {
     return;
   }
   $('historyBox').innerHTML =
-    '<div class="hint-box" style="margin:0 0 8px">' + escapeHtml(account.username) + ' · 共 ' + (account.games || 0) + ' 局 · 最高分 <b>' + (account.best || 0) + '</b></div>'
+    '<div class="hint-box" style="margin:0 0 8px">' + escapeHtml(account.nickname || account.username) + ' · 共 ' + (account.games || 0) + ' 局 · 最高分 <b>' + (account.best || 0) + '</b></div>'
     + hist.slice(0, 20).map((h) =>
       '<div class="hist-row"><span class="hist-title">《' + escapeHtml(h.title) + '》</span>'
       + '<span class="chip">' + escapeHtml(h.rank || '') + '</span>'
@@ -831,6 +840,15 @@ async function submitForm() {
 }
 
 // ---------- 账号 ----------
+let shownRecoveryCode = '';
+let resetMode = false;
+
+function recoveryNotice() {
+  if (!shownRecoveryCode) return '';
+  return '<div class="truth" style="margin-top:12px">恢复码：<b>' + escapeHtml(shownRecoveryCode)
+    + '</b><br><span class="hint-box">只显示这一次，请记下来，忘记密码时要用。</span></div>';
+}
+
 function renderAccount() {
   if (account) {
     $('accountBox').innerHTML =
@@ -838,8 +856,35 @@ function renderAccount() {
       + '<div class="stats-row"><span class="chip">玩了 ' + (account.games || 0) + ' 局</span>'
       + '<span class="chip">猜中 ' + (account.solved || 0) + ' 次</span>'
       + '<span class="chip">最高分 ' + (account.best || 0) + '</span></div>'
+      + '<div class="rate-box"><div class="rate-label">昵称</div>'
+      + '<div class="ask-row"><input type="text" id="accNick" maxlength="20" value="' + escapeHtml(account.nickname || account.username) + '">'
+      + '<button class="ghost" id="accNickSave" type="button">保存</button></div></div>'
+      + '<div class="rate-box"><div class="rate-label">修改密码</div>'
+      + '<input type="password" id="accOldPass" placeholder="原密码" maxlength="64">'
+      + '<div style="height:8px"></div>'
+      + '<input type="password" id="accNewPass" placeholder="新密码（至少 6 位）" maxlength="64">'
+      + '<div class="acts" style="margin-top:10px"><button class="ghost" id="accPassSave" type="button">修改密码</button>'
+      + '<button class="ghost" id="accRecovery" type="button">' + (account.hasRecovery ? '重置恢复码' : '生成恢复码') + '</button></div></div>'
+      + recoveryNotice()
       + '<button class="ghost wide" id="accLogout" style="margin-top:14px" type="button">退出登录</button>';
     $('accLogout').onclick = logout;
+    $('accNickSave').onclick = saveNickname;
+    $('accPassSave').onclick = changePassword;
+    $('accRecovery').onclick = generateRecovery;
+  } else if (resetMode) {
+    $('accountBox').innerHTML =
+      '<div class="rate-label">找回密码</div>'
+      + '<input type="text" id="accUser" placeholder="用户名" maxlength="20">'
+      + '<div style="height:8px"></div>'
+      + '<input type="text" id="accRecoveryCode" placeholder="恢复码（如 AB12-CD34）" maxlength="20">'
+      + '<div style="height:8px"></div>'
+      + '<input type="password" id="accNewPass" placeholder="新密码（至少 6 位）" maxlength="64">'
+      + '<div class="acts" style="margin-top:12px">'
+      + '<button class="primary" id="accReset" type="button">重置密码</button>'
+      + '<button class="ghost" id="accBackLogin" type="button">返回登录</button></div>'
+      + '<div class="hint-box">用注册时或账号里生成的恢复码重置密码；重置后旧恢复码失效，会生成新的。</div>';
+    $('accReset').onclick = doReset;
+    $('accBackLogin').onclick = () => { resetMode = false; renderAccount(); };
   } else {
     $('accountBox').innerHTML =
       '<div class="rate-label">登录</div>'
@@ -849,11 +894,13 @@ function renderAccount() {
       + '<div class="acts" style="margin-top:12px">'
       + '<button class="primary" id="accLogin" type="button">登录</button>'
       + '<button class="ghost" id="accRegister" type="button">注册新账号</button></div>'
+      + '<button class="ghost wide" id="accForgot" style="margin-top:10px" type="button">忘记密码？</button>'
       + '<div class="hint-box">登录后战绩会存进账号；不登录也能玩，但不保存战绩。</div>';
     $('accLogin').onclick = () => authDo('login');
     $('accRegister').onclick = () => authDo('register');
+    $('accForgot').onclick = () => { resetMode = true; renderAccount(); };
   }
-  $('btnLogin').textContent = account ? '👤 ' + account.username : '👤 登录';
+  $('btnLogin').textContent = account ? '👤 ' + (account.nickname || account.username) : '👤 登录';
   $('btnAdmin').classList.toggle('hidden', !(account && account.role === 'admin'));
 }
 
@@ -866,10 +913,63 @@ async function authDo(kind) {
     token = d.token;
     localStorage.setItem('turtle_token', token);
     account = d.user;
+    shownRecoveryCode = kind === 'register' ? (d.recoveryCode || '') : '';
+    resetMode = false;
     renderAccount();
     await refreshAccount();
-    $('accountMask').classList.add('hidden');
-    toast(kind === 'login' ? '已登录：' + account.username : '注册成功：' + account.username);
+    if (kind === 'login') $('accountMask').classList.add('hidden');
+    toast(kind === 'login' ? '已登录：' + (account.nickname || account.username) : '注册成功：' + (account.nickname || account.username));
+  } catch (e) { toast(e.message); }
+}
+
+async function saveNickname() {
+  const nickname = $('accNick').value.trim();
+  if (!nickname) { toast('昵称不能为空'); return; }
+  try {
+    const d = await api('/auth/nickname', { nickname });
+    account = d.user;
+    renderAccount();
+    toast('昵称已保存');
+  } catch (e) { toast(e.message); }
+}
+
+async function changePassword() {
+  const oldPassword = $('accOldPass').value;
+  const newPassword = $('accNewPass').value;
+  if (!oldPassword || !newPassword) { toast('填原密码和新密码'); return; }
+  try {
+    await api('/auth/password', { oldPassword, newPassword });
+    $('accOldPass').value = '';
+    $('accNewPass').value = '';
+    toast('密码已修改');
+  } catch (e) { toast(e.message); }
+}
+
+async function generateRecovery() {
+  try {
+    const d = await api('/auth/recovery', {});
+    shownRecoveryCode = d.recoveryCode;
+    account.hasRecovery = true;
+    renderAccount();
+    toast('已生成新恢复码，请保存');
+  } catch (e) { toast(e.message); }
+}
+
+async function doReset() {
+  const username = $('accUser').value.trim();
+  const recoveryCode = $('accRecoveryCode').value.trim();
+  const newPassword = $('accNewPass').value;
+  if (!username || !recoveryCode || !newPassword) { toast('三项都要填'); return; }
+  try {
+    const d = await api('/auth/reset', { username, recoveryCode, newPassword });
+    token = d.token;
+    localStorage.setItem('turtle_token', token);
+    account = d.user;
+    shownRecoveryCode = d.recoveryCode || '';
+    resetMode = false;
+    await refreshAccount();
+    renderAccount();
+    toast('密码已重置，新恢复码请保存');
   } catch (e) { toast(e.message); }
 }
 
@@ -992,6 +1092,16 @@ $('btnLogin').onclick = () => { $('accountMask').classList.remove('hidden'); ren
 $('btnAdmin').onclick = () => { $('adminMask').classList.remove('hidden'); loadAdmin(); };
 $('btnCalStatus').onclick = () => adminCal(false);
 $('btnCalRun').onclick = () => adminCal(true);
+$('btnAdmReset').onclick = async () => {
+  const username = $('admResetUser').value.trim();
+  if (!username) { toast('填用户名'); return; }
+  try {
+    const d = await api('/admin/reset-password', { username, newPassword: $('admResetPass').value.trim() });
+    $('adminResetBox').innerHTML = '已把 <b>' + escapeHtml(d.username) + '</b> 的密码重置为：<b>' + escapeHtml(d.password)
+      + '</b><br><span class="hint-box">请转告本人，让对方登录后尽快改掉。</span>';
+    toast('已重置密码');
+  } catch (e) { toast(e.message); }
+};
 
 // ---------- 每日一题 / 分享 / 投稿状态 / 音效 ----------
 async function drawDaily() {
