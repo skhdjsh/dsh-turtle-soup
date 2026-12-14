@@ -103,6 +103,7 @@
       <button class="ghost" id="btnPause">暂停</button>
       <button class="ghost" id="btnEnd">结束</button>
       <button class="ghost" id="btnReveal">看汤底</button>
+      <button class="ghost" id="btnReport">这题有问题</button>
     </div>
   </div>
 
@@ -110,6 +111,14 @@
   <div class="card hidden" id="result">
     <div id="scoreBox"></div>
     <div class="truth hidden" id="truthBox"></div>
+    <div style="margin-top:14px">
+      <button class="ghost" id="btnCard">生成战报图</button>
+      <div id="cardBox" class="hidden" style="margin-top:10px;text-align:center">
+        <img id="cardImg" alt="战报卡片" style="max-width:100%;border-radius:12px;border:1px solid var(--line)">
+        <div class="hint-box">长按图片保存，或点下面的按钮下载</div>
+        <a id="cardLink" class="hint-box" download="turtle-card.png">下载战报图</a>
+      </div>
+    </div>
     <div style="margin-top:16px">
       <label>给这道汤的汤面打个分（1-10）</label>
       <div class="rate-row">
@@ -133,6 +142,7 @@ const API = '';
 let userId = localStorage.getItem('turtle_uid');
 if (!userId) { userId = 'u-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem('turtle_uid', userId); }
 let game = null, title = null, lastVote = null;
+let lastResult = null, lastMeta = null;
 
 const $ = (id) => document.getElementById(id);
 const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 1800); };
@@ -160,6 +170,7 @@ function addBubble(text, mine, cls) {
 
 function renderGame(g) {
   game = g; title = g.title;
+  lastMeta = { title: g.title, kind: g.kind, difficulty: g.difficulty };
   $('start').classList.add('hidden');
   $('result').classList.add('hidden');
   $('game').classList.remove('hidden');
@@ -179,8 +190,10 @@ function updateMeta(g) {
 }
 
 function showResult(data) {
+  lastResult = data;
   $('game').classList.add('hidden');
   $('result').classList.remove('hidden');
+  $('cardBox').classList.add('hidden');
   const lines = [];
   if (data.score !== undefined) {
     lines.push('<div class="score">' + data.score + '</div><div class="rank">段位：' + data.rank + '　问了 ' + data.asked + ' 句 · ' + data.seconds + ' 秒</div>');
@@ -256,6 +269,42 @@ async function endGame(reveal) {
   } catch (e) { toast(e.message); }
 }
 
+async function makeCardImage() {
+  if (!lastMeta) return;
+  $('btnCard').disabled = true;
+  try {
+    const r = await fetch(API + '/card', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        title: lastMeta.title,
+        kind: lastMeta.kind,
+        difficulty: lastMeta.difficulty,
+        score: lastResult?.score ?? null,
+        rank: lastResult?.rank || '',
+        asked: lastResult?.asked ?? 0,
+        seconds: lastResult?.seconds ?? 0,
+        verdict: lastResult?.truth ? '汤底已揭晓' : '未揭晓',
+      }),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '生成失败');
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    $('cardImg').src = url;
+    $('cardLink').href = url;
+    $('cardBox').classList.remove('hidden');
+  } catch (e) { toast(e.message); }
+  $('btnCard').disabled = false;
+}
+
+async function reportPuzzle() {
+  if (!title) return;
+  try {
+    const d = await api('/report', { action: 'add', key: title, reason: '网页端点了「这题有问题」' });
+    toast(d.message || '已记录，管理员会看');
+  } catch (e) { toast(e.message); }
+}
+
 async function rate(vote) {
   try {
     const body = { key: title, score: Number($('score').value) };
@@ -274,6 +323,8 @@ $('btnHint').onclick = hint;
 $('btnPause').onclick = pause;
 $('btnEnd').onclick = () => endGame(false);
 $('btnReveal').onclick = () => endGame(true);
+$('btnReport').onclick = reportPuzzle;
+$('btnCard').onclick = makeCardImage;
 $('score').oninput = (e) => { $('scoreVal').textContent = e.target.value; };
 $('btnSubmitRate').onclick = () => rate(null);
 $('btnLike').onclick = () => rate('like');

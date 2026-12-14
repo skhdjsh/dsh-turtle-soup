@@ -25,6 +25,9 @@
 | `turtle_score` | 猜中后计分：按难度、推理完成度、剩余提问、剩余提示、用时算总分和段位（规则不公开） |
 | `turtle_game` | 局内控制：`status` 看进度、`hint` 要提示、`asked` 记句数、`pause`/`resume` 暂停恢复、`end` 结束（`reveal=true` 才揭汤底，带 `completeness` 就顺带算分） |
 | `turtle_rate` | 给汤面打分（1-10，默认 5）+ 赞/踩；满 4 人才算平均分，低分题降权、低于 2 分提示下架 |
+| `turtle_report` | 举报有问题的题：`add` 记一条、`list` 看被举报的题、`clear` 清掉某题的举报；`turtle_bank` 里也会列出被举报的题 |
+| `turtle_calibrate` | 难度自校准：按实际对局（猜中率 + 平均提问占比）反推难度，每题满 5 局才调整、一次最多动 1 星；`status` 只看，`run` 写回 |
+| `turtle_card` | 生成一局战报卡片 PNG（标题/星级/得分/段位/用时），需要本机有 Python + Pillow |
 
 数据存在 `~/.dsh/turtle-soup/`，插件零依赖（不 import 任何 DSH 内部包）。
 
@@ -38,11 +41,11 @@
 
 engine/ 里是一个零依赖的常驻服务，把题库、计分、评分从 DSH 里拿出来，网页和聊天机器人都能连它：
 
-`ash
+```bash
 node engine/server.mjs            # 127.0.0.1:8800
 PORT=9000 node engine/server.mjs  # 换端口
 PUBLIC=1 node engine/server.mjs   # 监听 0.0.0.0（给隧道或 VPS 用）
-`
+```
 
 打开 http://127.0.0.1:8800 就是手机友好的 H5：筛选开局、问答、提示、暂停、结算、评分。
 
@@ -51,7 +54,7 @@ PUBLIC=1 node engine/server.mjs   # 监听 0.0.0.0（给隧道或 VPS 用）
 - 评分按 userId 去重，一个人只能评一次
 - 判题和现编提示走 DeepSeek，key 从 DEEPSEEK_KEY 环境变量或 C:\dafeiyu\private\deepseek-key.txt 读
 
-接口：/health /bank /list /draw /ask /hint /pause /resume /end /rate。
+接口：/health /bank /list /draw /ask /hint /pause /resume /end /rate /report /calibrate /card。
 
 ## 配置
 

@@ -16,6 +16,7 @@ import { homedir } from 'node:os'
 import {
   dataDir, readJson, writeJson, activeBank, findByKey, stars, budgetOf,
   hintsAllowedFor, clamp, qualityOf, needsReview, weightedPick, scoreOf, loadBank,
+  calibratePuzzles, reportPuzzle, makeCard,
 } from '../index.js'
 
 const PORT = Number(process.env.PORT || 8800)
@@ -172,6 +173,7 @@ function finishScore(g, completeness) {
   if (completeness >= 0.85) saved.solved = (Number(saved.solved) || 0) + 1
   saved.recent = [...(saved.recent ?? []), {
     title: g.title, solved: completeness >= 0.85, asked: g.asked,
+    budget: Number(g.budget) || 0,
     seconds: Math.round((Date.now() - g.started) / 1000),
     difficulty: g.difficulty, score, rank, at: Date.now(),
   }].slice(-200)
@@ -202,6 +204,15 @@ function send(res, code, body) {
     'access-control-allow-methods': 'GET, POST, OPTIONS',
   })
   res.end(payload)
+}
+
+function sendPng(res, buffer) {
+  res.writeHead(200, {
+    'content-type': 'image/png',
+    'content-length': buffer.length,
+    'access-control-allow-origin': '*',
+  })
+  res.end(buffer)
 }
 
 function readBody(req) {
@@ -408,6 +419,37 @@ const server = createServer(async (req, res) => {
         ...(q.count > 3 ? { average: Number(q.average.toFixed(1)) } : {}),
         likes: q.likes, dislikes: q.dislikes, lowRated: needsReview(target),
       })
+    }
+
+    if (url.pathname === '/report') {
+      const action = String(body.action || 'add')
+      const out = reportPuzzle({
+        action,
+        key: body.key,
+        reason: body.reason,
+        by: body.by || (action === 'add' ? userOf(req, body) : ''),
+      })
+      return send(res, 200, { ok: true, ...out })
+    }
+
+    if (url.pathname === '/calibrate') {
+      const apply = body.action === 'run' || body.run === true
+      const { changed, rows } = calibratePuzzles({ apply, minGames: Math.max(3, Number(body.minGames) || 5) })
+      return send(res, 200, {
+        ok: true, changed, count: rows.length,
+        rows: rows.map((r) => ({ title: r.title, from: r.from, to: r.to, games: r.games, solveRate: r.solveRate, askedRatio: r.askedRatio })),
+      })
+    }
+
+    if (url.pathname === '/card') {
+      const hit = activeBank().find((p) => p.title === String(body.title || '').trim())
+      const file = makeCard({
+        ...body,
+        title: String(body.title || '').trim(),
+        kind: body.kind || (hit ? `${hit.soup}·${hit.style}` : '海龟汤'),
+        difficulty: Number(body.difficulty) || (hit ? hit.difficulty : 3),
+      }, { pythonPath: process.env.TURTLE_PYTHON || '' })
+      return sendPng(res, readFileSync(file))
     }
 
     return send(res, 404, { ok: false, error: 'not found' })

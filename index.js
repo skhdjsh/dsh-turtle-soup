@@ -9,10 +9,12 @@
  */
 
 import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /**
  * 本地版 defineTool：把「属性表 + required:true 标记」的简写编译成 registry 要的原始 JSON Schema，
@@ -425,6 +427,138 @@ function findByKey(puzzles, key) {
   return hits.length === 1 ? { index: hits[0].i, puzzle: hits[0].p } : null
 }
 
+// ---------- 难度自校准 ----------
+
+/**
+ * 用实际对局数据反推难度：猜中率低、提问占比高的题更难。
+ * 只有满 minGames 局、且不限次数模式的数据才参与；每次最多动 1 星，避免抖动。
+ */
+function calibratePuzzles({ apply = false, minGames = 5 } = {}) {
+  const bank = loadBank()
+  const active = bank.puzzles.filter((p) => !p.deleted)
+  const stats = readJson(join(dataDir(), 'stats.json'), { recent: [] })
+  const recent = Array.isArray(stats.recent) ? stats.recent : []
+  const byTitle = new Map()
+  for (const r of recent) {
+    const t = String(r?.title || '')
+    if (!t) continue
+    if (!byTitle.has(t)) byTitle.set(t, [])
+    byTitle.get(t).push(r)
+  }
+
+  const rows = []
+  for (const p of active) {
+    const played = byTitle.get(p.title) ?? []
+    const scored = played.filter((r) => {
+      const budget = Number(r.budget) > 0 ? Number(r.budget) : budgetOf(r.difficulty, {})
+      return budget > 0
+    })
+    if (scored.length < minGames) continue
+    const solves = scored.filter((r) => r.solved).length
+    const solveRate = solves / scored.length
+    const askedRatio = scored.reduce((sum, r) => {
+      const budget = Number(r.budget) > 0 ? Number(r.budget) : budgetOf(r.difficulty, {})
+      return sum + Math.min(1, (Number(r.asked) || 0) / budget)
+    }, 0) / scored.length
+    const raw = 0.65 * (1 - solveRate) + 0.35 * askedRatio
+    const target = 1 + raw * 4
+    const cur = Math.max(1, Math.min(5, Number(p.difficulty) || 3))
+    let next = Math.round((cur * 2 + target) / 3)
+    next = Math.max(cur - 1, Math.min(cur + 1, next))
+    next = Math.max(1, Math.min(5, next))
+    rows.push({
+      title: p.title, from: cur, to: next, games: scored.length,
+      solveRate: Number(solveRate.toFixed(2)),
+      askedRatio: Number(askedRatio.toFixed(2)),
+      puzzle: p,
+    })
+  }
+
+  if (!apply) return { changed: 0, rows }
+  let changed = 0
+  for (const row of rows) {
+    const p = row.puzzle
+    if (row.to !== row.from) {
+      if (p.baseDifficulty === undefined) p.baseDifficulty = row.from
+      p.difficulty = row.to
+      changed += 1
+    }
+    p.calibration = {
+      games: row.games, solveRate: row.solveRate, askedRatio: row.askedRatio, at: Date.now(),
+    }
+    p.updated = Date.now()
+  }
+  if (rows.length) writeJson(bankPath(), bank)
+  return { changed, rows }
+}
+
+// ---------- 题目举报 ----------
+
+function reportPuzzle({ action = 'add', key, reason, by } = {}) {
+  const bank = loadBank()
+  const active = bank.puzzles.filter((p) => !p.deleted)
+  if (action === 'list') {
+    const list = active.filter((p) => Array.isArray(p.reports) && p.reports.length)
+    const lines = list.map((p) => {
+      const last = p.reports[p.reports.length - 1]
+      return `《${p.title}》${p.reports.length} 条：${String(last?.reason || '').slice(0, 40)}`
+    })
+    return {
+      message: lines.length ? `有举报的题 ${lines.length} 道：\n${lines.join('\n')}` : '目前没有题目被举报。',
+      reported: list.map((p) => p.title),
+    }
+  }
+  const hit = findByKey(active, key)
+  if (!hit) throw new Error('没找到这道题')
+  const target = hit.puzzle
+  if (action === 'clear') {
+    delete target.reports
+    target.updated = Date.now()
+    writeJson(bankPath(), bank)
+    return { message: `已清除《${target.title}》的举报。`, reported: active.filter((p) => p.reports?.length).map((p) => p.title) }
+  }
+  const list = Array.isArray(target.reports) ? target.reports : []
+  list.push({ reason: String(reason || '没写原因').slice(0, 200), by: String(by || '玩家').slice(0, 40), at: Date.now() })
+  target.reports = list
+  target.updated = Date.now()
+  writeJson(bankPath(), bank)
+  return {
+    message: `已记下《${target.title}》的举报（共 ${list.length} 条），管理员会看。`,
+    reported: active.filter((p) => Array.isArray(p.reports) && p.reports.length).map((p) => p.title),
+  }
+}
+
+// ---------- 战报卡片 ----------
+
+function cardPython(cfg) {
+  return String(cfg?.pythonPath || process.env.TURTLE_PYTHON || '').trim() || 'python'
+}
+
+/** 用 Pillow 画一张战报 PNG，返回文件路径。需要本机有 Python + Pillow。 */
+function makeCard(payload, cfg) {
+  const script = fileURLToPath(new URL('./engine/share_card.py', import.meta.url))
+  const dir = join(dataDir(), 'cards')
+  mkdirSync(dir, { recursive: true })
+  const stamp = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const tmpIn = join(dir, `card-${stamp}.json`)
+  const out = join(dir, `card-${stamp}.png`)
+  writeFileSync(tmpIn, JSON.stringify(payload ?? {}), 'utf8')
+  try {
+    execFileSync(cardPython(cfg), [script, tmpIn, out], { timeout: 30000, windowsHide: true })
+  } catch (err) {
+    const detail = err?.stderr ? String(err.stderr).trim().slice(0, 200) : String(err?.message || err)
+    throw new Error(`生成卡片失败（需要 Python + Pillow）：${detail}`)
+  } finally {
+    try {
+      unlinkSync(tmpIn)
+    } catch {
+      /* 忽略 */
+    }
+  }
+  if (!existsSync(out)) throw new Error('生成卡片失败：没有输出文件')
+  return out
+}
+
 function text(t) {
   return [{ type: 'text', text: t }]
 }
@@ -507,6 +641,8 @@ export async function apply(ctx, config) {
           solved: { type: 'integer', required: true },
           bestScore: { type: 'integer', required: true },
           lowRated: { type: 'array', required: true, items: { type: 'string' } },
+          reported: { type: 'array', required: true, items: { type: 'string' } },
+          calibratable: { type: 'integer', required: true },
         },
       },
       render: (_a, v) => text(
@@ -514,7 +650,9 @@ export async function apply(ctx, config) {
         + Object.entries(v.byKind).map(([k, n]) => `${k} ${n}`).join('、') + '\n'
         + `战绩：开局 ${v.played} 次，猜中 ${v.solved} 次`
         + (v.bestScore > 0 ? `，最高分 ${v.bestScore}。` : '。')
-        + (v.lowRated.length ? `\n⚠ 建议下架：${v.lowRated.join('、')}（平均分低于 2）` : '')),
+        + (v.lowRated.length ? `\n⚠ 建议下架：${v.lowRated.join('、')}（平均分低于 2）` : '')
+        + (v.reported.length ? `\n⚠ 被举报：${v.reported.join('、')}` : '')
+        + (v.calibratable > 0 ? `\n可校准难度：${v.calibratable} 道（跑 turtle_calibrate 看看）` : '')),
     },
     async execute() {
       const bank = activeBank()
@@ -537,6 +675,8 @@ export async function apply(ctx, config) {
         solved: Number(stats.solved) || 0,
         bestScore,
         lowRated: bank.filter(needsReview).map((p) => p.title),
+        reported: bank.filter((p) => Array.isArray(p.reports) && p.reports.length).map((p) => p.title),
+        calibratable: calibratePuzzles({ apply: false }).rows.length,
       }
     },
   })
@@ -1021,6 +1161,7 @@ export async function apply(ctx, config) {
         title: String(args.title || '').slice(0, 40),
         solved: true,
         asked: Number(args.asked) || 0,
+        budget: Math.max(0, Number(args.budget) || 0),
         seconds,
         difficulty: stars,
         score,
@@ -1125,6 +1266,7 @@ export async function apply(ctx, config) {
         if (c >= 0.85) saved.solved = (Number(saved.solved) || 0) + 1
         saved.recent = [...(saved.recent ?? []), {
           title: g.title, solved: c >= 0.85, asked: Number(g.asked) || 0,
+          budget: Math.max(0, Number(g.budget) || 0),
           seconds, difficulty: g.difficulty, score, rank, at: Date.now(),
         }].slice(-200)
         writeJson(file, saved)
@@ -1580,6 +1722,106 @@ export async function apply(ctx, config) {
     },
   }))
 
+  ctx.tools.register(defineTool({
+    name: 'turtle_report',
+    description: '举报一道有问题的题（汤面有歧义、汤底说不通、跑题）：add 记一条举报，list 看所有被举报的题，clear 清掉某道题的举报。',
+    parameters: {
+      action: { type: 'string', enum: ['add', 'list', 'clear'], required: true, description: 'add / list / clear' },
+      key: { type: 'string', description: '题号或标题（add / clear 时必填）' },
+      reason: { type: 'string', description: '举报原因，一句话' },
+      by: { type: 'string', description: '谁举报的，可填名字' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          message: { type: 'string', required: true },
+          reported: { type: 'array', required: true, items: { type: 'string' } },
+        },
+      },
+      render: (_a, v) => text(v.message + (v.reported.length ? `\n当前被举报：${v.reported.join('、')}` : '')),
+    },
+    async execute(args) {
+      return reportPuzzle(args)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'turtle_calibrate',
+    description: '难度自校准：按实际对局数据（猜中率、平均提问占比）反推真实难度。status 只看不写，run 才应用；每道题要满 5 局（不限次数局不算），一次最多动 1 星。',
+    parameters: {
+      action: { type: 'string', enum: ['status', 'run'], required: true, description: 'status 只看，run 写回题库' },
+      minGames: { type: 'integer', description: '至少多少局才参与，默认 5' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          message: { type: 'string', required: true },
+          changed: { type: 'array', required: true, items: { type: 'string' } },
+        },
+      },
+      render: (_a, v) => text(v.message),
+    },
+    async execute(args) {
+      const apply = args.action === 'run'
+      const { changed, rows } = calibratePuzzles({ apply, minGames: Math.max(3, Number(args.minGames) || 5) })
+      if (!rows.length) {
+        return { message: '还没有题攒够对局数据（每道至少 5 局），先多玩几局再来。', changed: [] }
+      }
+      const lines = rows.map((r) => `《${r.title}》${r.from}★→${r.to}★（${r.games} 局，猜中率 ${Math.round(r.solveRate * 100)}%，提问占比 ${Math.round(r.askedRatio * 100)}%）`)
+      const head = apply ? `已校准，改了 ${changed} 道：` : `可以校准的 ${rows.length} 道（还没写回）：`
+      return {
+        message: `${head}\n${lines.join('\n')}`,
+        changed: rows.filter((r) => r.to !== r.from).map((r) => `${r.title} ${r.from}→${r.to}`),
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'turtle_card',
+    description: '生成一局的战报卡片（PNG，需要本机有 Python + Pillow），返回图片路径。',
+    parameters: {
+      title: { type: 'string', required: true, description: '题目' },
+      score: { type: 'integer', description: '本局得分' },
+      rank: { type: 'string', description: '段位' },
+      asked: { type: 'integer', description: '问了句数' },
+      seconds: { type: 'integer', description: '用时秒数' },
+      hintsUsed: { type: 'integer', description: '用了几次提示' },
+      difficulty: { type: 'integer', description: '几星；不填按题库里的算' },
+      kind: { type: 'string', description: '类型，如 红汤·本格；不填按题库里的算' },
+      verdict: { type: 'string', description: '一句话，比如 猜中了 / 揭晓了' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          file: { type: 'string', required: true },
+          message: { type: 'string', required: true },
+        },
+      },
+      render: (_a, v) => text(`${v.message}\n${v.file}`),
+    },
+    async execute(args) {
+      const hit = activeBank().find((p) => p.title === String(args.title || '').trim())
+      const file = makeCard({
+        title: String(args.title || '').trim(),
+        kind: args.kind || (hit ? `${hit.soup}·${hit.style}` : '海龟汤'),
+        difficulty: Number(args.difficulty) || (hit ? hit.difficulty : 3),
+        score: args.score === undefined || args.score === null ? null : Number(args.score),
+        rank: args.rank || '',
+        asked: Number(args.asked) || 0,
+        seconds: Number(args.seconds) || 0,
+        hintsUsed: Number(args.hintsUsed) || 0,
+        verdict: args.verdict || '',
+      }, cfg)
+      return { file, message: `战报卡片已生成：《${args.title}》` }
+    },
+  }))
+
   // ---------------- 本地 HTTP 桥：给 AstrBot 的 QQ 端调用 ----------------
   // 大肥鱼在另一个进程里，只能通过网络拿题和交分。只监听 127.0.0.1。
   if (cfg.bridgeEnabled !== false) {
@@ -1613,6 +1855,13 @@ export async function apply(ctx, config) {
       })
       res.end(payload)
     }
+    const replyPng = (res, buffer) => {
+      res.writeHead(200, {
+        'content-type': 'image/png',
+        'content-length': buffer.length,
+      })
+      res.end(buffer)
+    }
 
     const server = createServer(async (req, res) => {
       try {
@@ -1645,6 +1894,25 @@ export async function apply(ctx, config) {
         if (req.method === 'POST' && url.pathname === '/score') {
           return reply(res, 200, { ok: true, ...(await scoreTool.execute(await readBody(req), {})) })
         }
+        if (req.method === 'POST' && url.pathname === '/report') {
+          return reply(res, 200, { ok: true, ...reportPuzzle(await readBody(req)) })
+        }
+        if (req.method === 'POST' && url.pathname === '/calibrate') {
+          const body = await readBody(req)
+          const { changed, rows } = calibratePuzzles({ apply: body.action === 'run' || body.run === true, minGames: Math.max(3, Number(body.minGames) || 5) })
+          return reply(res, 200, { ok: true, changed, count: rows.length, rows: rows.map((r) => ({ title: r.title, from: r.from, to: r.to, games: r.games, solveRate: r.solveRate, askedRatio: r.askedRatio })) })
+        }
+        if (req.method === 'POST' && url.pathname === '/card') {
+          const body = await readBody(req)
+          const hit = activeBank().find((p) => p.title === String(body.title || '').trim())
+          const file = makeCard({
+            ...body,
+            title: String(body.title || '').trim(),
+            kind: body.kind || (hit ? `${hit.soup}·${hit.style}` : '海龟汤'),
+            difficulty: Number(body.difficulty) || (hit ? hit.difficulty : 3),
+          }, cfg)
+          return replyPng(res, readFileSync(file))
+        }
         return reply(res, 404, { ok: false, error: 'not found' })
       } catch (err) {
         return reply(res, 400, { ok: false, error: err?.message ?? String(err) })
@@ -1667,4 +1935,5 @@ export {
   dataDir, readJson, writeJson, bankPath, readTokens, stars, budgetOf, hintsAllowedFor,
   clamp, qualityOf, needsReview, weightedPick, scoreOf, rankOf, normalize, loadBank,
   activeBank, findByKey, idOf, encodeCode, decodeCode, SOUPS, STYLES,
+  calibratePuzzles, reportPuzzle, makeCard,
 }
