@@ -452,6 +452,7 @@
     <h2>我的战绩 <button class="close" data-close="historyMask" type="button">✕</button></h2>
     <div id="achBox" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
     <div id="historyBox" class="hint-box"></div>
+    <div class="rate-box"><div class="rate-label">排行榜（最高分前 20）</div><div id="lbBox" class="hint-box"></div></div>
   </div>
 </div>
 
@@ -785,7 +786,22 @@ async function loadBankList(page) {
   } catch (e) { toast(e.message); }
 }
 
+async function loadLeaderboard() {
+  try {
+    const d = await api('/leaderboard');
+    const rows = d.rows || [];
+    $('lbBox').innerHTML = rows.length ? rows.map((r) =>
+      '<div class="hist-row"><span class="chip">' + r.rank + '</span>'
+      + '<span class="hist-title">' + escapeHtml(r.nickname) + '</span>'
+      + '<span class="hint-box" style="margin:0">' + r.games + ' 局</span>'
+      + '<span class="hist-score">' + r.best + '</span></div>').join('') : '还没有人上榜，快去玩一局。';
+  } catch {
+    $('lbBox').textContent = '排行榜加载失败';
+  }
+}
+
 function openHistory() {
+  loadLeaderboard();
   if (!account) {
     $('achBox').innerHTML = '';
     $('historyBox').innerHTML = '登录后才会保存战绩。<br><button class="ghost" id="histLogin" style="margin-top:10px" type="button">去登录 / 注册</button>';
@@ -841,6 +857,7 @@ async function submitForm() {
 
 // ---------- 账号 ----------
 let shownRecoveryCode = '';
+let shownBindCode = '';
 let resetMode = false;
 
 function recoveryNotice() {
@@ -855,7 +872,8 @@ function renderAccount() {
       '<div class="hint-box">当前账号：<b>' + escapeHtml(account.username) + '</b>' + (account.role === 'admin' ? '（管理员）' : '') + '</div>'
       + '<div class="stats-row"><span class="chip">玩了 ' + (account.games || 0) + ' 局</span>'
       + '<span class="chip">猜中 ' + (account.solved || 0) + ' 次</span>'
-      + '<span class="chip">最高分 ' + (account.best || 0) + '</span></div>'
+      + '<span class="chip">最高分 ' + (account.best || 0) + '</span>'
+      + '<span class="chip">每日连续 ' + (account.dailyStreak || 0) + ' 天</span></div>'
       + '<div class="rate-box"><div class="rate-label">昵称</div>'
       + '<div class="ask-row"><input type="text" id="accNick" maxlength="20" value="' + escapeHtml(account.nickname || account.username) + '">'
       + '<button class="ghost" id="accNickSave" type="button">保存</button></div></div>'
@@ -866,11 +884,59 @@ function renderAccount() {
       + '<div class="acts" style="margin-top:10px"><button class="ghost" id="accPassSave" type="button">修改密码</button>'
       + '<button class="ghost" id="accRecovery" type="button">' + (account.hasRecovery ? '重置恢复码' : '生成恢复码') + '</button></div></div>'
       + recoveryNotice()
+      + '<div class="rate-box"><div class="rate-label">QQ 绑定</div>'
+      + (account.qqBound
+        ? '<div class="hint-box">已绑定 QQ 尾号 <b>' + escapeHtml(account.qqTail || '') + '</b></div>'
+          + '<button class="ghost" id="accUnbindQQ" style="margin-top:8px" type="button">解绑 QQ</button>'
+        : '<button class="ghost" id="accBindQQ" type="button">生成 QQ 绑定码</button>'
+          + '<div class="hint-box">在 QQ 里对机器人发「绑定 6位码」即可把 QQ 和这个账号连起来，10 分钟内有效。</div>')
+      + (shownBindCode
+        ? '<div class="truth" style="margin-top:10px">绑定码：<b>' + escapeHtml(shownBindCode)
+          + '</b><br><span class="hint-box">去 QQ 对机器人发「绑定 ' + escapeHtml(shownBindCode) + '」，10 分钟内有效。</span></div>'
+        : '')
+      + '</div>'
+      + '<div class="rate-box"><div class="rate-label">注销账号</div>'
+      + '<div class="ask-row"><input type="password" id="accDelPass" placeholder="输入密码确认" maxlength="64">'
+      + '<button class="ghost" id="accDelete" type="button">注销</button></div>'
+      + '<div class="hint-box">注销后账号、战绩、恢复码都会删除，无法恢复。</div></div>'
       + '<button class="ghost wide" id="accLogout" style="margin-top:14px" type="button">退出登录</button>';
     $('accLogout').onclick = logout;
     $('accNickSave').onclick = saveNickname;
     $('accPassSave').onclick = changePassword;
     $('accRecovery').onclick = generateRecovery;
+    if ($('accBindQQ')) $('accBindQQ').onclick = async () => {
+      try {
+        const d = await api('/auth/bindcode', {});
+        shownBindCode = d.code;
+        renderAccount();
+        toast('绑定码已生成，10 分钟内有效');
+      } catch (e) { toast(e.message); }
+    };
+    if ($('accUnbindQQ')) $('accUnbindQQ').onclick = async () => {
+      if (!confirm('解绑 QQ？')) return;
+      try {
+        const d = await api('/auth/unbind-qq', {});
+        account.qqBound = false;
+        account.qqTail = '';
+        renderAccount();
+        toast(d.message || '已解绑');
+      } catch (e) { toast(e.message); }
+    };
+    $('accDelete').onclick = async () => {
+      if (!confirm('确定注销账号？此操作无法恢复！')) return;
+      try {
+        const d = await api('/auth/delete', { password: $('accDelPass').value });
+        token = '';
+        localStorage.removeItem('turtle_token');
+        account = null;
+        accountHistory = [];
+        shownRecoveryCode = '';
+        shownBindCode = '';
+        renderAccount();
+        $('accountMask').classList.add('hidden');
+        toast(d.message || '账号已注销');
+      } catch (e) { toast(e.message); }
+    };
   } else if (resetMode) {
     $('accountBox').innerHTML =
       '<div class="rate-label">找回密码</div>'
@@ -914,6 +980,7 @@ async function authDo(kind) {
     localStorage.setItem('turtle_token', token);
     account = d.user;
     shownRecoveryCode = kind === 'register' ? (d.recoveryCode || '') : '';
+    shownBindCode = '';
     resetMode = false;
     renderAccount();
     await refreshAccount();
@@ -938,7 +1005,11 @@ async function changePassword() {
   const newPassword = $('accNewPass').value;
   if (!oldPassword || !newPassword) { toast('填原密码和新密码'); return; }
   try {
-    await api('/auth/password', { oldPassword, newPassword });
+    const d = await api('/auth/password', { oldPassword, newPassword });
+    if (d.token) {
+      token = d.token;
+      localStorage.setItem('turtle_token', token);
+    }
     $('accOldPass').value = '';
     $('accNewPass').value = '';
     toast('密码已修改');
@@ -995,6 +1066,8 @@ async function logout() {
   localStorage.removeItem('turtle_token');
   account = null;
   accountHistory = [];
+  shownRecoveryCode = '';
+  shownBindCode = '';
   renderAccount();
   $('accountMask').classList.add('hidden');
   toast('已退出登录');

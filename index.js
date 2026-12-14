@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -615,6 +615,15 @@ function makeCard(payload, cfg) {
     }
   }
   if (!existsSync(out)) throw new Error('生成卡片失败：没有输出文件')
+  try {
+    const files = readdirSync(dir).filter((f) => /^card-.*\.png$/.test(f))
+    if (files.length > 60) {
+      const sorted = files.map((f) => ({ f, m: statSync(join(dir, f)).mtimeMs })).sort((a, b) => b.m - a.m)
+      for (const { f } of sorted.slice(60)) {
+        try { unlinkSync(join(dir, f)) } catch {}
+      }
+    }
+  } catch {}
   return out
 }
 

@@ -54,12 +54,20 @@ PUBLIC=1 node engine/server.mjs   # 监听 0.0.0.0（给隧道或 VPS 用）
 
 **账号与管理员**：网页可注册 / 登录，登录后战绩才存进账号（不登录仍能玩，但不保存战绩）。账号支持改昵称、改密码；注册时生成一次性恢复码（只存哈希、只显示一次），忘记密码时用「找回密码」填用户名 + 恢复码 + 新密码，重置后旧恢复码失效并换新的；管理员还能在管理台直接重置某个用户的密码。首次启动引擎会自动创建管理员 `admin`，初始密码写在 `~/.dsh/turtle-soup/admin-initial.json`；也可用环境变量 `TURTLE_ADMIN_USER` / `TURTLE_ADMIN_PASSWORD` 指定。管理员登录后右上角有「🛠 管理」，可以审投稿、清举报、跑难度校准、看用户列表、重置用户密码。
 
+账号还可以：看排行榜（最高分前 20）、记录每日一题连续天数、注销账号（输入密码确认；至少保留一个管理员）。**改密码 / 重置密码 / 管理员重置后，旧登录令牌全部失效**；改掉管理员密码后会自动删掉 `admin-initial.json`。
+
+**安全默设**：登录/注册按 IP 限速（注册 5 次/小时，其它账号操作 30 次/10 分钟）；判题和提示每天每 IP 150 次、每账号 300 次、全站 3000 次（可用环境变量 `TURTLE_ASK_DAILY_IP` / `TURTLE_ASK_DAILY_ACCOUNT` / `TURTLE_ASK_DAILY_TOTAL` 调整）；战报卡片只保留最近 60 张；所有密码、恢复码、令牌只存哈希或用 HMAC 签名。
+
+**QQ 与网页账号互通**：网页账号里点「生成 QQ 绑定码」，在 QQ 里对机器人发「绑定 123456」即可绑定；QQ 命令「我的账号」看账号战绩、「解绑」解除。绑定后 QQ 打完一局（猜中或揭晓）会自动把这一局同步进网页账号战绩。QQ 插件需要引擎在跑，并读取 `~/.dsh/turtle-soup/service-key.json` 里的服务令牌（不要外传）。
+
+**公网访问**：工作区根目录有 `start-public.ps1` / `start-public.cmd`，会启动引擎（如果没跑）和 Cloudflare 快速隧道，并把手机链接写进 `public-url.txt`。快速隧道每次重启链接都会变；要固定链接需要自己的域名 + 命名隧道，或迁到 VPS。
+
 - 汤底**只留在服务端**，/draw 不下发，猜中才一次性返回
 - 会话按 userId 分开，多人可以同时玩
 - 评分按 userId 去重，一个人只能评一次
 - 判题和现编提示走 DeepSeek，key 从 DEEPSEEK_KEY 环境变量或 C:\dafeiyu\private\deepseek-key.txt 读
 
-接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status；账号 /auth/register /auth/login /auth/logout /auth/me /auth/nickname /auth/password /auth/reset /auth/recovery；管理 /admin/pending /admin/review /admin/users /admin/reset-password。
+接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status /leaderboard；账号 /auth/register /auth/login /auth/logout /auth/me /auth/nickname /auth/password /auth/reset /auth/recovery /auth/delete /auth/bindcode /auth/unbind-qq；管理 /admin/pending /admin/review /admin/users /admin/reset-password；QQ 服务端 /qq/bind /qq/status /qq/unbind /qq/record（需 x-service-key）。
 
 ## 配置
 

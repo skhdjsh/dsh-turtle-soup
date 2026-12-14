@@ -10,8 +10,8 @@
  * 汤底只留在服务端，绝不下发给客户端。
  */
 import { createServer } from 'node:http'
-import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { createHmac, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import {
@@ -70,6 +70,8 @@ function publicUser(u) {
     id: u.id, username: u.username, nickname: u.nickname || u.username,
     role: u.role, createdAt: u.createdAt, hasRecovery: !!u.recoveryHash,
     games: u.games || 0, solved: u.solved || 0, best: u.best || 0,
+    dailyStreak: u.dailyStreak || 0,
+    qqBound: !!u.qq, qqTail: u.qq ? String(u.qq).slice(-4) : '',
   }
 }
 
@@ -86,7 +88,8 @@ function newRecoveryCode() {
 
 function signToken(user) {
   const payload = Buffer.from(JSON.stringify({
-    uid: user.id, role: user.role, exp: Date.now() + 30 * 86400_000,
+    uid: user.id, role: user.role, tv: Number(user.tokenVersion) || 0,
+    exp: Date.now() + 30 * 86400_000,
   })).toString('base64url')
   const sig = createHmac('sha256', authSecret()).update(payload).digest('base64url')
   return `${payload}.${sig}`
@@ -111,7 +114,10 @@ function authAccount(req) {
   if (!h.startsWith('Bearer ')) return null
   const data = verifyToken(h.slice(7).trim())
   if (!data) return null
-  return loadUsers().users.find((u) => u.id === data.uid) || null
+  const u = loadUsers().users.find((x) => x.id === data.uid)
+  if (!u) return null
+  if ((data.tv ?? 0) !== (Number(u.tokenVersion) || 0)) return null
+  return u
 }
 
 function requireAdmin(req, res) {
@@ -123,6 +129,27 @@ function requireAdmin(req, res) {
   return u
 }
 
+const SERVICE_KEY = () => join(dataDir(), 'service-key.json')
+let cachedServiceKey = ''
+function serviceKey() {
+  if (cachedServiceKey) return cachedServiceKey
+  const saved = readJson(SERVICE_KEY(), null)
+  if (saved && saved.key) return (cachedServiceKey = saved.key)
+  const k = randomBytes(24).toString('hex')
+  writeJson(SERVICE_KEY(), { key: k })
+  return (cachedServiceKey = k)
+}
+
+function serviceAuth(req) {
+  try {
+    const h = String(req.headers['x-service-key'] || '')
+    const k = serviceKey()
+    return h.length === k.length && timingSafeEqual(Buffer.from(h), Buffer.from(k))
+  } catch {
+    return false
+  }
+}
+
 function ensureAdmin() {
   const data = loadUsers()
   if (data.users.some((u) => u.role === 'admin')) return
@@ -131,6 +158,7 @@ function ensureAdmin() {
   const { salt, hash } = hashPassword(password)
   data.users.push({
     id: 'u-' + randomUUID().slice(0, 8), username, nickname: username, role: 'admin', salt, hash,
+    tokenVersion: 0, dailyStreak: 0, lastDaily: '',
     createdAt: Date.now(), games: 0, solved: 0, best: 0, history: [],
   })
   saveUsers(data)
@@ -148,9 +176,19 @@ function recordAccountGame(accountId, rec) {
   u.games = (u.games || 0) + 1
   if (rec.completeness >= 0.85) u.solved = (u.solved || 0) + 1
   if (Number(rec.score) > (u.best || 0)) u.best = Number(rec.score)
+  if (rec.daily && u.lastDaily !== rec.daily) {
+    let yesterday = ''
+    try {
+      const d = new Date(rec.daily + 'T00:00:00')
+      d.setDate(d.getDate() - 1)
+      yesterday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+    } catch {}
+    u.dailyStreak = u.lastDaily === yesterday ? (Number(u.dailyStreak) || 0) + 1 : 1
+    u.lastDaily = rec.daily
+  }
   u.history = [...(u.history || []), {
     title: rec.title, score: rec.score, rank: rec.rank, asked: rec.asked,
-    seconds: rec.seconds, at: Date.now(),
+    seconds: rec.seconds, daily: rec.daily || '', at: Date.now(),
   }].slice(-50)
   saveUsers(data)
 }
@@ -310,7 +348,7 @@ function finishScore(g, completeness) {
   }].slice(-200)
   writeJson(file, saved)
   recordAccountGame(g.accountId, {
-    title: g.title, score, rank, asked: g.asked, seconds, completeness,
+    title: g.title, score, rank, asked: g.asked, seconds, completeness, daily: g.daily || '',
   })
   return { score, rank }
 }
@@ -319,6 +357,7 @@ function finishScore(g, completeness) {
 
 const hits = new Map()
 function rateLimit(key, limit = 120, windowMs = 60_000) {
+  if (hits.size > 5000) hits.clear()
   const now = Date.now()
   const rec = hits.get(key) ?? []
   const fresh = rec.filter((t) => now - t < windowMs)
@@ -328,11 +367,73 @@ function rateLimit(key, limit = 120, windowMs = 60_000) {
   return true
 }
 
+const authHits = new Map()
+function authRate(key, limit, windowMs) {
+  if (authHits.size > 5000) authHits.clear()
+  const now = Date.now()
+  const rec = authHits.get(key) ?? []
+  const fresh = rec.filter((t) => now - t < windowMs)
+  if (fresh.length >= limit) return false
+  fresh.push(now)
+  authHits.set(key, fresh)
+  return true
+}
+
+/** 云隧道转发时真实访问者在 CF-Connecting-IP / X-Forwarded-For；直连时忽略伪造头。 */
+function clientIp(req) {
+  const remote = req.socket.remoteAddress ?? '?'
+  const local = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1'
+  if (local) {
+    const cf = req.headers['cf-connecting-ip']
+    if (typeof cf === 'string' && /^[0-9a-fA-F:.]{2,45}$/.test(cf)) return 'cf:' + cf
+    const xff = req.headers['x-forwarded-for']
+    if (typeof xff === 'string') {
+      const first = xff.split(',')[0].trim()
+      if (/^[0-9a-fA-F:.]{2,45}$/.test(first)) return 'xff:' + first
+    }
+  }
+  return remote
+}
+
+// 每天给模型调用（判题/现编提示）设一个软上限，防止公网被人刷额度。
+const ASK_DAILY_IP = Number(process.env.TURTLE_ASK_DAILY_IP || 150)
+const ASK_DAILY_ACCOUNT = Number(process.env.TURTLE_ASK_DAILY_ACCOUNT || 300)
+const ASK_DAILY_TOTAL = Number(process.env.TURTLE_ASK_DAILY_TOTAL || 3000)
+const modelCalls = { day: '', total: 0, byIp: {}, byAcc: {} }
+function localDay() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+function modelCallQuota(ip, accountId) {
+  const day = localDay()
+  if (modelCalls.day !== day) {
+    modelCalls.day = day
+    modelCalls.total = 0
+    modelCalls.byIp = {}
+    modelCalls.byAcc = {}
+  }
+  if (modelCalls.total >= ASK_DAILY_TOTAL) return { ok: false, error: '今天的提问额度用完了，明天再来' }
+  if ((modelCalls.byIp[ip] || 0) >= ASK_DAILY_IP) return { ok: false, error: '这个网络今天的提问额度用完了，明天再来' }
+  if (accountId && (modelCalls.byAcc[accountId] || 0) >= ASK_DAILY_ACCOUNT) {
+    return { ok: false, error: '这个账号今天的提问额度用完了，明天再来' }
+  }
+  return {
+    ok: true,
+    commit() {
+      modelCalls.total += 1
+      modelCalls.byIp[ip] = (modelCalls.byIp[ip] || 0) + 1
+      if (accountId) modelCalls.byAcc[accountId] = (modelCalls.byAcc[accountId] || 0) + 1
+    },
+  }
+}
+
 function send(res, code, body) {
   const payload = JSON.stringify(body)
   res.writeHead(code, {
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload),
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
     'access-control-allow-origin': '*',
     'access-control-allow-headers': 'content-type, x-user-id, x-engine-token',
     'access-control-allow-methods': 'GET, POST, OPTIONS',
@@ -371,17 +472,24 @@ function readBody(req) {
 }
 
 ensureAdmin()
+serviceKey()
 
 const server = createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {})
   const url = new URL(req.url ?? '/', 'http://x')
-  const ip = req.socket.remoteAddress ?? '?'
+  const ip = clientIp(req)
   try {
     if (!rateLimit(ip)) return send(res, 429, { ok: false, error: '太频繁了，歇一会' })
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
       const html = readFileSync(new URL('./public/index.html', import.meta.url), 'utf8')
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+        'referrer-policy': 'no-referrer',
+      })
       return res.end(html)
     }
 
@@ -455,6 +563,18 @@ const server = createServer(async (req, res) => {
       })
     }
 
+    if (req.method === 'GET' && url.pathname === '/leaderboard') {
+      const rows = loadUsers().users
+        .filter((u) => (u.games || 0) > 0)
+        .sort((a, b) => (Number(b.best) || 0) - (Number(a.best) || 0))
+        .slice(0, 20)
+        .map((u, i) => ({
+          rank: i + 1, nickname: u.nickname || u.username,
+          best: Number(u.best) || 0, games: u.games || 0, solved: u.solved || 0,
+        }))
+      return send(res, 200, { ok: true, rows })
+    }
+
     if (req.method === 'GET' && url.pathname === '/admin/pending') {
       if (!requireAdmin(req, res)) return
       const pending = loadPending()
@@ -476,6 +596,19 @@ const server = createServer(async (req, res) => {
 
     if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' })
     const body = await readBody(req)
+
+    if (url.pathname.startsWith('/auth/')) {
+      const allowed = url.pathname === '/auth/register'
+        ? authRate(`reg|${ip}`, 5, 3600_000)
+        : authRate(`auth|${ip}`, 30, 10 * 60_000)
+      if (!allowed) return send(res, 429, { ok: false, error: '尝试太频繁，过一会再来' })
+    }
+
+    if (url.pathname === '/ask' || url.pathname === '/hint') {
+      const quota = modelCallQuota(ip, authAccount(req)?.id || '')
+      if (!quota.ok) return send(res, 429, { ok: false, error: quota.error })
+      quota.commit()
+    }
 
     if (url.pathname === '/auth/register') {
       const username = String(body.username || '').trim()
@@ -513,6 +646,22 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === '/auth/logout') return send(res, 200, { ok: true })
 
+    if (url.pathname === '/auth/delete') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      if (!checkPassword(u, String(body.password || ''))) return send(res, 400, { ok: false, error: '密码不对' })
+      const data = loadUsers()
+      if (u.role === 'admin' && data.users.filter((x) => x.role === 'admin').length <= 1) {
+        return send(res, 400, { ok: false, error: '至少保留一个管理员账号' })
+      }
+      data.users = data.users.filter((x) => x.id !== u.id)
+      saveUsers(data)
+      const all = loadSessions()
+      delete all[`acc:${u.id}`]
+      saveSessions(all)
+      return send(res, 200, { ok: true, message: '账号已注销' })
+    }
+
     if (url.pathname === '/auth/nickname') {
       const u = authAccount(req)
       if (!u) return send(res, 401, { ok: false, error: '未登录' })
@@ -537,8 +686,12 @@ const server = createServer(async (req, res) => {
       const user = data.users.find((x) => x.id === u.id)
       if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
       Object.assign(user, hashPassword(newPassword))
+      user.tokenVersion = (Number(user.tokenVersion) || 0) + 1
       saveUsers(data)
-      return send(res, 200, { ok: true, message: '密码已修改' })
+      if (user.role === 'admin') {
+        try { unlinkSync(join(dataDir(), 'admin-initial.json')) } catch {}
+      }
+      return send(res, 200, { ok: true, message: '密码已修改', token: signToken(user), user: publicUser(user) })
     }
 
     if (url.pathname === '/auth/reset') {
@@ -553,6 +706,7 @@ const server = createServer(async (req, res) => {
         return send(res, 400, { ok: false, error: '用户名或恢复码不对' })
       }
       Object.assign(user, hashPassword(newPassword))
+      user.tokenVersion = (Number(user.tokenVersion) || 0) + 1
       const rec = newRecoveryCode()
       user.recoverySalt = rec.salt
       user.recoveryHash = rec.hash
@@ -573,6 +727,88 @@ const server = createServer(async (req, res) => {
       user.recoveryHash = rec.hash
       saveUsers(data)
       return send(res, 200, { ok: true, recoveryCode: rec.code })
+    }
+
+    if (url.pathname === '/auth/bindcode') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      if (u.qq) return send(res, 400, { ok: false, error: '这个账号已经绑定 QQ 了，先解绑' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.id === u.id)
+      if (!user) return send(res, 404, { ok: false, error: '没这个用户' })
+      const code = String(randomInt(0, 1_000_000)).padStart(6, '0')
+      user.bindCode = code
+      user.bindExpires = Date.now() + 10 * 60_000
+      saveUsers(data)
+      return send(res, 200, { ok: true, code, expiresIn: 600 })
+    }
+
+    if (url.pathname === '/auth/unbind-qq') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      const data = loadUsers()
+      const user = data.users.find((x) => x.id === u.id)
+      if (user) {
+        delete user.qq
+        delete user.bindCode
+        delete user.bindExpires
+        saveUsers(data)
+      }
+      return send(res, 200, { ok: true, message: '已解绑 QQ' })
+    }
+
+    if (url.pathname === '/qq/bind' || url.pathname === '/qq/status' || url.pathname === '/qq/unbind' || url.pathname === '/qq/record') {
+      if (!serviceAuth(req)) return send(res, 403, { ok: false, error: '服务令牌不对' })
+      const qq = String(body.qq || '').replace(/[^0-9]/g, '')
+      if (!/^[0-9]{5,15}$/.test(qq)) return send(res, 400, { ok: false, error: 'QQ 号不对' })
+
+      if (url.pathname === '/qq/bind') {
+        const code = String(body.code || '').replace(/\D/g, '')
+        if (!/^[0-9]{6}$/.test(code)) return send(res, 400, { ok: false, error: '绑定码要 6 位数字' })
+        const data = loadUsers()
+        const holder = data.users.find((x) => x.qq === qq)
+        if (holder) return send(res, 200, { ok: true, bound: true, already: true, user: publicUser(holder) })
+        const user = data.users.find((x) => x.bindCode === code && Number(x.bindExpires) > Date.now())
+        if (!user) return send(res, 400, { ok: false, error: '绑定码不对或已过期' })
+        if (user.qq && user.qq !== qq) return send(res, 409, { ok: false, error: '这个账号已经绑定了别的 QQ，请先在网页解绑' })
+        user.qq = qq
+        delete user.bindCode
+        delete user.bindExpires
+        saveUsers(data)
+        return send(res, 200, { ok: true, bound: true, user: publicUser(user) })
+      }
+
+      if (url.pathname === '/qq/unbind') {
+        const data = loadUsers()
+        const user = data.users.find((x) => x.qq === qq)
+        if (!user) return send(res, 200, { ok: true, unbound: false, message: '这个 QQ 还没有绑定账号' })
+        delete user.qq
+        saveUsers(data)
+        return send(res, 200, { ok: true, unbound: true, username: user.username, message: '已解绑' })
+      }
+
+      const data = loadUsers()
+      const user = data.users.find((x) => x.qq === qq)
+      if (url.pathname === '/qq/status') {
+        if (!user) return send(res, 200, { ok: true, bound: false })
+        return send(res, 200, {
+          ok: true, bound: true, user: publicUser(user),
+          history: (user.history || []).slice(-10).reverse(),
+        })
+      }
+
+      if (!user) return send(res, 200, { ok: true, bound: false, recorded: false })
+      recordAccountGame(user.id, {
+        title: String(body.title || '').slice(0, 60),
+        score: Number(body.score) || 0,
+        rank: String(body.rank || '').slice(0, 20),
+        asked: Number(body.asked) || 0,
+        seconds: Number(body.seconds) || 0,
+        completeness: Number(body.completeness) || 0.5,
+        daily: String(body.daily || ''),
+      })
+      const updated = loadUsers().users.find((x) => x.id === user.id)
+      return send(res, 200, { ok: true, bound: true, recorded: true, user: publicUser(updated || user) })
     }
 
     if (url.pathname === '/draw') {
@@ -815,6 +1051,7 @@ const server = createServer(async (req, res) => {
       const newPassword = String(body.newPassword || '') || randomBytes(6).toString('base64url')
       if (newPassword.length < 6 || newPassword.length > 64) return send(res, 400, { ok: false, error: '密码至少 6 位' })
       Object.assign(user, hashPassword(newPassword))
+      user.tokenVersion = (Number(user.tokenVersion) || 0) + 1
       saveUsers(data)
       return send(res, 200, { ok: true, username: user.username, password: newPassword })
     }
@@ -842,6 +1079,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (url.pathname === '/card') {
+      if (!authRate(`card|${ip}`, 30, 3600_000)) return send(res, 429, { ok: false, error: '生成卡片太频繁，歇一会' })
       const hit = activeBank().find((p) => p.title === String(body.title || '').trim())
       const file = makeCard({
         ...body,
@@ -849,7 +1087,9 @@ const server = createServer(async (req, res) => {
         kind: body.kind || (hit ? `${hit.soup}·${hit.style}` : '海龟汤'),
         difficulty: Number(body.difficulty) || (hit ? hit.difficulty : 3),
       }, { pythonPath: process.env.TURTLE_PYTHON || '' })
-      return sendPng(res, readFileSync(file))
+      const buf = readFileSync(file)
+      try { unlinkSync(file) } catch {}
+      return sendPng(res, buf)
     }
 
     return send(res, 404, { ok: false, error: 'not found' })

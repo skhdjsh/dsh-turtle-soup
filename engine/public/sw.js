@@ -1,4 +1,4 @@
-const CACHE = 'turtle-soup-v1'
+const CACHE = 'turtle-soup-v2'
 const STATIC = [
   '/',
   '/assets/avatar.png',
@@ -23,7 +23,21 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
   if (event.request.method !== 'GET') return
-  if (!(url.pathname === '/' || url.pathname.startsWith('/assets/'))) return
+  // 页面：先联网拿最新，断网再用缓存
+  if (url.pathname === '/' || url.pathname === '/index.html') {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          const copy = resp.clone()
+          caches.open(CACHE).then((c) => c.put('/', copy)).catch(() => {})
+          return resp
+        })
+        .catch(() => caches.match('/')),
+    )
+    return
+  }
+  // 图片等静态资源：缓存优先
+  if (!url.pathname.startsWith('/assets/')) return
   event.respondWith(
     caches.match(event.request).then((hit) => hit || fetch(event.request).then((resp) => {
       const copy = resp.clone()
