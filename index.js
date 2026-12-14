@@ -528,6 +528,35 @@ function reportPuzzle({ action = 'add', key, reason, by } = {}) {
   }
 }
 
+// ---------- 网页投稿（进待审队列，和投稿码同一个队列） ----------
+
+function submitPuzzle({ title, soup, style, difficulty, face, truth, hints, submitter, note } = {}) {
+  const name = String(submitter || '匿名投稿').slice(0, 24)
+  const hintList = Array.isArray(hints)
+    ? hints
+    : (String(hints || '').split(/[|\n]/).map((h) => h.trim()).filter(Boolean))
+  const puzzle = normalize({
+    title, soup, style, difficulty,
+    face: String(face || '').trim(),
+    truth: String(truth || '').trim(),
+    hints: hintList,
+  }, name)
+  if (!puzzle) throw new Error('没过校验：检查标题长度、类型、汤面/汤底字数')
+  const pending = loadPending()
+  if (pending.items.some((it) => it.puzzle.title === puzzle.title)) throw new Error('待审里已经有同名题目了')
+  if (activeBank().some((p) => p.title === puzzle.title)) throw new Error('题库里已经有这道题了')
+  const item = {
+    id: idOf(`${puzzle.title}|${Date.now()}`),
+    puzzle,
+    submitter: name,
+    note: String(note || '').slice(0, 200),
+    at: Date.now(),
+  }
+  pending.items.push(item)
+  writeJson(pendingPath(), pending)
+  return { id: item.id, title: puzzle.title, pending: pending.items.length }
+}
+
 // ---------- 战报卡片 ----------
 
 function cardPython(cfg) {
@@ -1938,4 +1967,5 @@ export {
   clamp, qualityOf, needsReview, weightedPick, scoreOf, rankOf, normalize, loadBank,
   activeBank, findByKey, idOf, encodeCode, decodeCode, SOUPS, STYLES,
   calibratePuzzles, reportPuzzle, makeCard,
+  submitPuzzle,
 }

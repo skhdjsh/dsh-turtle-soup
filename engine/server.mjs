@@ -16,7 +16,7 @@ import { homedir } from 'node:os'
 import {
   dataDir, readJson, writeJson, activeBank, findByKey, stars, budgetOf,
   hintsAllowedFor, clamp, qualityOf, needsReview, weightedPick, scoreOf, loadBank,
-  calibratePuzzles, reportPuzzle, makeCard,
+  calibratePuzzles, reportPuzzle, makeCard, submitPuzzle,
 } from '../index.js'
 
 const PORT = Number(process.env.PORT || 8800)
@@ -433,6 +433,17 @@ const server = createServer(async (req, res) => {
         ...(q.count > 3 ? { average: Number(q.average.toFixed(1)) } : {}),
         likes: q.likes, dislikes: q.dislikes, lowRated: needsReview(target),
       })
+    }
+
+    if (url.pathname === '/submit') {
+      const userId = userOf(req, body)
+      const out = submitPuzzle({
+        title: body.title, soup: body.soup, style: body.style, difficulty: body.difficulty,
+        face: body.face, truth: body.truth, hints: body.hints,
+        submitter: body.submitter || userId,
+        note: body.note || '网页投稿',
+      })
+      return send(res, 200, { ok: true, ...out })
     }
 
     if (url.pathname === '/report') {

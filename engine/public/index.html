@@ -91,14 +91,60 @@
   h1 { font-size: 22px; margin: 0; letter-spacing: .5px; }
   .sub { color: var(--dim); font-size: 13px; margin-top: 1px; }
 
-  .theme-switch { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 2px 14px; }
-  .theme-switch button {
-    font-size: 12px; padding: 6px 12px; border-radius: 999px;
-    background: var(--chip-bg); color: var(--chip-fg); font-weight: 700;
-    border: 1.5px solid transparent; box-shadow: none; transition: .15s;
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 0 2px 14px; }
+  .theme-picker { position: relative; }
+  .theme-btn, .top-actions button {
+    font-size: 12px; font-weight: 700; padding: 7px 12px; border-radius: 999px;
+    background: var(--chip-bg); color: var(--chip-fg); border: 1.5px solid transparent; box-shadow: none;
   }
-  .theme-switch button.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
-  .theme-switch button:hover { filter: brightness(1.04); }
+  .theme-btn:hover, .top-actions button:hover { filter: brightness(1.05); }
+  .theme-menu {
+    position: absolute; top: calc(100% + 6px); left: 0; z-index: 30; min-width: 140px;
+    background: var(--card); border: 1.5px solid var(--card-border); border-radius: 14px;
+    box-shadow: 0 10px 30px var(--shadow); padding: 6px;
+  }
+  .theme-menu button {
+    display: block; width: 100%; text-align: left; background: transparent; color: var(--text);
+    font-size: 13px; font-weight: 600; padding: 8px 10px; border-radius: 9px; box-shadow: none;
+  }
+  .theme-menu button.on { background: var(--chip-bg); color: var(--chip-fg); }
+  .top-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+  .modal-mask {
+    position: fixed; inset: 0; z-index: 40; padding: 16px;
+    background: rgba(20, 25, 40, .45);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .modal {
+    width: 100%; max-width: 480px; max-height: 86vh; overflow-y: auto;
+    background: var(--card); border: 1.5px solid var(--card-border); border-radius: 20px;
+    padding: 18px; box-shadow: 0 20px 60px rgba(0, 0, 0, .25);
+  }
+  .modal h2 { font-size: 17px; margin: 0 0 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+  .modal .close {
+    width: 30px; height: 30px; padding: 0; border-radius: 50%; line-height: 1;
+    background: var(--ghost-bg); color: var(--ghost-fg); border: 1.5px solid var(--line);
+  }
+  textarea {
+    width: 100%; min-height: 78px; border: 1.5px solid var(--line); background: var(--input);
+    border-radius: 13px; padding: 10px 12px; font: inherit; color: var(--text); outline: none;
+    resize: vertical; -webkit-appearance: none;
+  }
+  textarea:focus { border-color: var(--accent); }
+  .modal label { margin-top: 10px; }
+  .bank-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+  .bank-row {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 12px;
+    background: var(--face-bg); border: 1.5px solid var(--bubble-host-line);
+  }
+  .bank-title { flex: 1; min-width: 0; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bank-meta { font-size: 11px; color: var(--dim); flex: none; }
+  .pager { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+  .pager button { padding: 7px 14px; font-size: 13px; }
+  .hist-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+  .hist-row:last-child { border-bottom: 0; }
+  .hist-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hist-score { font-weight: 800; color: var(--accent-dark); }
 
   .card {
     background: var(--card); border: 1.5px solid var(--card-border); border-radius: var(--radius);
@@ -244,10 +290,20 @@
     </div>
   </header>
 
-  <div class="theme-switch" id="themeSwitch">
-    <button data-theme="default">默认</button>
-    <button data-theme="dafeiyu">大肥鱼</button>
-    <button data-theme="phoebe">菲比啾比</button>
+  <div class="topbar">
+    <div class="theme-picker">
+      <button class="theme-btn" id="themeBtn" type="button">🎨 大肥鱼 ▾</button>
+      <div class="theme-menu hidden" id="themeMenu">
+        <button data-theme="default">🍲 默认</button>
+        <button data-theme="dafeiyu">🐳 大肥鱼</button>
+        <button data-theme="phoebe">🕊️ 菲比啾比</button>
+      </div>
+    </div>
+    <div class="top-actions">
+      <button id="btnBank" type="button">📚 题库</button>
+      <button id="btnHistory" type="button">🏆 战绩</button>
+      <button id="btnSubmit" type="button">📝 投稿</button>
+    </div>
   </div>
 
   <!-- 开局 -->
@@ -330,6 +386,54 @@
     <div style="margin-top:16px"><button class="primary wide" id="btnAgain">再来一局 🍲</button></div>
   </div>
 </div>
+<!-- 投稿 -->
+<div class="modal-mask hidden" id="submitMask">
+  <div class="modal">
+    <h2>投稿一道题 <button class="close" data-close="submitMask" type="button">✕</button></h2>
+    <div class="hint-box">投进待审队列，管理员通过后才进题库。</div>
+    <label>标题（2-30 字）</label><input type="text" id="sTitle" maxlength="30">
+    <div class="grid2">
+      <div><label>汤型</label>
+        <select id="sSoup"><option>清汤</option><option>红汤</option><option>黑汤</option></select>
+      </div>
+      <div><label>格局</label>
+        <select id="sStyle"><option>本格</option><option>变格</option></select>
+      </div>
+    </div>
+    <div class="grid2">
+      <div><label>难度</label>
+        <select id="sDiff"><option value="1">1★</option><option value="2">2★</option><option value="3" selected>3★</option><option value="4">4★</option><option value="5">5★</option></select>
+      </div>
+      <div><label>署名（可选）</label><input type="text" id="sAuthor" maxlength="24"></div>
+    </div>
+    <label>汤面（只写反常现象，别给原因）</label><textarea id="sFace" maxlength="1500"></textarea>
+    <label>汤底（完整解释每一处反常）</label><textarea id="sTruth" maxlength="3000"></textarea>
+    <label>提示（可选，多条用 | 隔开）</label><input type="text" id="sHints">
+    <button class="primary wide" id="sSubmit" style="margin-top:14px" type="button">提交投稿</button>
+  </div>
+</div>
+
+<!-- 题库 -->
+<div class="modal-mask hidden" id="bankMask">
+  <div class="modal">
+    <h2>题库 <button class="close" data-close="bankMask" type="button">✕</button></h2>
+    <div id="bankList" class="bank-list"></div>
+    <div class="pager">
+      <button class="ghost" id="bankPrev" type="button">上一页</button>
+      <span class="hint-box" id="bankPage"></span>
+      <button class="ghost" id="bankNext" type="button">下一页</button>
+    </div>
+  </div>
+</div>
+
+<!-- 战绩 -->
+<div class="modal-mask hidden" id="historyMask">
+  <div class="modal">
+    <h2>我的战绩 <button class="close" data-close="historyMask" type="button">✕</button></h2>
+    <div id="historyBox" class="hint-box"></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -358,10 +462,15 @@ function applyTheme(name) {
   $('chibi').src = THEMES[name].chibi;
   $('sayName').textContent = THEMES[name].host;
   $('titleIcon').textContent = THEMES[name].icon;
-  document.querySelectorAll('#themeSwitch button').forEach((b) => b.classList.toggle('on', b.dataset.theme === name));
+  $('themeBtn').textContent = '🎨 ' + THEMES[name].label + ' ▾';
+  document.querySelectorAll('#themeMenu button').forEach((b) => b.classList.toggle('on', b.dataset.theme === name));
   try { localStorage.setItem('turtle_theme', name); } catch {}
 }
-document.querySelectorAll('#themeSwitch button').forEach((b) => { b.onclick = () => applyTheme(b.dataset.theme); });
+$('themeBtn').onclick = (e) => { e.stopPropagation(); $('themeMenu').classList.toggle('hidden'); };
+document.querySelectorAll('#themeMenu button').forEach((b) => {
+  b.onclick = (e) => { e.stopPropagation(); applyTheme(b.dataset.theme); $('themeMenu').classList.add('hidden'); };
+});
+document.addEventListener('click', () => $('themeMenu').classList.add('hidden'));
 applyTheme(theme);
 
 async function api(path, payload) {
@@ -436,6 +545,13 @@ function updateMeta(g) {
 
 function showResult(data) {
   lastResult = data;
+  if (data.score !== undefined) {
+    try {
+      const hist = JSON.parse(localStorage.getItem('turtle_history') || '[]');
+      hist.unshift({ title: lastMeta?.title || title || '', score: data.score, rank: data.rank || '', at: Date.now() });
+      localStorage.setItem('turtle_history', JSON.stringify(hist.slice(0, 50)));
+    } catch {}
+  }
   $('game').classList.add('hidden');
   $('result').classList.remove('hidden');
   $('cardBox').classList.add('hidden');
@@ -578,6 +694,73 @@ function setScoreEmoji(v) {
   $('scoreEmoji').textContent = n <= 2 ? '😣' : n <= 4 ? '🙁' : n <= 6 ? '😐' : n <= 8 ? '😊' : '🤩';
 }
 
+// ---------- 题库 / 战绩 / 投稿 ----------
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+let bankPage = 1, bankPages = 1;
+async function loadBankList(page) {
+  try {
+    const d = await api('/list?page=' + page);
+    bankPage = d.page || 1;
+    bankPages = d.pages || 1;
+    $('bankList').innerHTML = (d.rows || []).map((r) =>
+      '<div class="bank-row"><span class="chip">' + r.index + '</span>'
+      + '<span class="bank-title">《' + escapeHtml(r.title) + '》</span>'
+      + '<span class="bank-meta">' + '★'.repeat(r.stars) + '☆'.repeat(5 - r.stars) + ' ' + escapeHtml(r.kind)
+      + (r.rating ? ' · ' + r.rating + ' 分' : '') + '</span></div>').join('')
+      || '<div class="hint-box">这一页没有了。</div>';
+    $('bankPage').textContent = '第 ' + bankPage + ' / ' + bankPages + ' 页 · 共 ' + d.total + ' 道';
+    $('bankPrev').disabled = bankPage <= 1;
+    $('bankNext').disabled = bankPage >= bankPages;
+  } catch (e) { toast(e.message); }
+}
+
+function openHistory() {
+  let hist = [];
+  try { hist = JSON.parse(localStorage.getItem('turtle_history') || '[]'); } catch {}
+  if (!hist.length) {
+    $('historyBox').innerHTML = '还没有战绩，先去开一局吧 🐳';
+    return;
+  }
+  const best = Math.max(...hist.map((h) => Number(h.score) || 0));
+  $('historyBox').innerHTML =
+    '<div class="hint-box" style="margin:0 0 8px">共 ' + hist.length + ' 局，最高分 <b>' + best + '</b></div>'
+    + hist.slice(0, 20).map((h) =>
+      '<div class="hist-row"><span class="hist-title">《' + escapeHtml(h.title) + '》</span>'
+      + '<span class="chip">' + escapeHtml(h.rank || '') + '</span>'
+      + '<span class="hist-score">' + (Number(h.score) || 0) + '</span></div>').join('');
+}
+
+async function submitForm() {
+  const body = {
+    title: $('sTitle').value.trim(),
+    soup: $('sSoup').value,
+    style: $('sStyle').value,
+    difficulty: Number($('sDiff').value),
+    face: $('sFace').value.trim(),
+    truth: $('sTruth').value.trim(),
+    hints: $('sHints').value.trim(),
+    submitter: $('sAuthor').value.trim() || '网页玩家',
+    note: '网页投稿',
+  };
+  if (!body.title || !body.face || !body.truth) { toast('标题、汤面、汤底都要填'); return; }
+  $('sSubmit').disabled = true;
+  try {
+    const d = await api('/submit', body);
+    toast('已投稿《' + d.title + '》，待审 ' + d.pending + ' 条');
+    $('submitMask').classList.add('hidden');
+    ['sTitle', 'sFace', 'sTruth', 'sHints', 'sAuthor'].forEach((id) => { $(id).value = ''; });
+  } catch (e) { toast(e.message); }
+  $('sSubmit').disabled = false;
+}
+
+document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => $(b.dataset.close).classList.add('hidden'); });
+document.querySelectorAll('.modal-mask').forEach((m) => {
+  m.addEventListener('click', (e) => { if (e.target === m) m.classList.add('hidden'); });
+});
+
 $('btnDraw').onclick = draw;
 $('btnAgain').onclick = () => { $('result').classList.add('hidden'); $('start').classList.remove('hidden'); };
 $('btnAsk').onclick = ask;
@@ -593,6 +776,12 @@ $('btnSubmitRate').onclick = () => rate(null);
 $('btnLike').onclick = () => rate('like');
 $('btnDislike').onclick = () => rate('dislike');
 $('btnSkip').onclick = () => { $('btnSubmitRate').disabled = true; toast('这局不打分'); };
+$('btnBank').onclick = () => { $('bankMask').classList.remove('hidden'); loadBankList(1); };
+$('bankPrev').onclick = () => loadBankList(Math.max(1, bankPage - 1));
+$('bankNext').onclick = () => loadBankList(Math.min(bankPages, bankPage + 1));
+$('btnHistory').onclick = () => { $('historyMask').classList.remove('hidden'); openHistory(); };
+$('btnSubmit').onclick = () => $('submitMask').classList.remove('hidden');
+$('sSubmit').onclick = submitForm;
 
 api('/health').then((d) => { $('sub').textContent = '题库 ' + d.bank + ' 道'; }).catch(() => { $('sub').textContent = '连不上引擎'; });
 </script>
