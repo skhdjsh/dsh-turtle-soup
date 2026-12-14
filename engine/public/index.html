@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>海龟汤</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#4C8DF6">
 <style>
   :root {
     --radius: 20px;
@@ -300,6 +302,7 @@
       </div>
     </div>
     <div class="top-actions">
+      <button id="btnSound" type="button" title="音效">🔔</button>
       <button id="btnBank" type="button">📚 题库</button>
       <button id="btnHistory" type="button">🏆 战绩</button>
       <button id="btnSubmit" type="button">📝 投稿</button>
@@ -336,6 +339,7 @@
       <label class="toggle"><input type="checkbox" id="uh"><span>不限提示次数</span></label>
     </div>
     <button class="primary wide" id="btnDraw">开一局 🍲</button>
+    <button class="ghost wide" id="btnDaily" style="margin-top:10px" type="button">📅 每日一题</button>
   </div>
 
   <!-- 对局 -->
@@ -353,6 +357,7 @@
       <button class="ghost" id="btnPause">⏸ 暂停</button>
       <button class="ghost" id="btnEnd">✋ 结束</button>
       <button class="ghost" id="btnReveal">📖 看汤底</button>
+      <button class="ghost" id="btnShare">🔗 分享</button>
       <button class="ghost" id="btnReport">⚠️ 举报</button>
     </div>
   </div>
@@ -410,6 +415,14 @@
     <label>汤底（完整解释每一处反常）</label><textarea id="sTruth" maxlength="3000"></textarea>
     <label>提示（可选，多条用 | 隔开）</label><input type="text" id="sHints">
     <button class="primary wide" id="sSubmit" style="margin-top:14px" type="button">提交投稿</button>
+    <div class="rate-box" style="border-top:1.5px solid var(--line);margin-top:16px">
+      <div class="rate-label">查投稿状态（编号或标题）</div>
+      <div class="ask-row">
+        <input type="text" id="stId" placeholder="投稿编号或标题">
+        <button class="ghost" id="btnStatus" type="button">查询</button>
+      </div>
+      <div id="statusBox" class="hint-box"></div>
+    </div>
   </div>
 </div>
 
@@ -417,6 +430,11 @@
 <div class="modal-mask hidden" id="bankMask">
   <div class="modal">
     <h2>题库 <button class="close" data-close="bankMask" type="button">✕</button></h2>
+    <div class="row" style="margin-bottom:10px">
+      <input type="text" id="bankQ" placeholder="搜标题/汤面/作者" style="flex:1;min-width:120px">
+      <select id="bankSoup" style="width:auto"><option value="">全部汤型</option><option>清汤</option><option>红汤</option><option>黑汤</option></select>
+      <select id="bankStyle" style="width:auto"><option value="">全部格局</option><option>本格</option><option>变格</option></select>
+    </div>
     <div id="bankList" class="bank-list"></div>
     <div class="pager">
       <button class="ghost" id="bankPrev" type="button">上一页</button>
@@ -430,6 +448,7 @@
 <div class="modal-mask hidden" id="historyMask">
   <div class="modal">
     <h2>我的战绩 <button class="close" data-close="historyMask" type="button">✕</button></h2>
+    <div id="achBox" style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px"></div>
     <div id="historyBox" class="hint-box"></div>
   </div>
 </div>
@@ -465,6 +484,10 @@ function applyTheme(name) {
   $('themeBtn').textContent = '🎨 ' + THEMES[name].label + ' ▾';
   document.querySelectorAll('#themeMenu button').forEach((b) => b.classList.toggle('on', b.dataset.theme === name));
   try { localStorage.setItem('turtle_theme', name); } catch {}
+  try {
+    const seen = JSON.parse(localStorage.getItem('turtle_themes_seen') || '[]');
+    if (!seen.includes(name)) { seen.push(name); localStorage.setItem('turtle_themes_seen', JSON.stringify(seen)); }
+  } catch {}
 }
 $('themeBtn').onclick = (e) => { e.stopPropagation(); $('themeMenu').classList.toggle('hidden'); };
 document.querySelectorAll('#themeMenu button').forEach((b) => {
@@ -548,7 +571,7 @@ function showResult(data) {
   if (data.score !== undefined) {
     try {
       const hist = JSON.parse(localStorage.getItem('turtle_history') || '[]');
-      hist.unshift({ title: lastMeta?.title || title || '', score: data.score, rank: data.rank || '', at: Date.now() });
+      hist.unshift({ title: lastMeta?.title || title || '', score: data.score, rank: data.rank || '', asked: data.asked || 0, seconds: data.seconds || 0, at: Date.now() });
       localStorage.setItem('turtle_history', JSON.stringify(hist.slice(0, 50)));
     } catch {}
   }
@@ -604,11 +627,13 @@ async function ask() {
     typing.remove();
     const v = VERDICT[d.verdict] || ['……', ''];
     addBubble(v[0], false, v[1]);
+    chime(d.verdict);
     if (d.verdict === 'guess') {
       showResult({ score: d.score, rank: d.rank, asked: d.asked, seconds: d.seconds, truth: d.truth });
       return;
     }
     if (d.exhausted) {
+      chime('exhausted');
       showResult({ score: d.score, rank: d.rank, asked: d.asked, seconds: d.seconds, truth: d.truth });
       return;
     }
@@ -702,14 +727,21 @@ function escapeHtml(s) {
 let bankPage = 1, bankPages = 1;
 async function loadBankList(page) {
   try {
-    const d = await api('/list?page=' + page);
+    const q = $('bankQ').value.trim();
+    const soup = $('bankSoup').value;
+    const style = $('bankStyle').value;
+    const qs = new URLSearchParams({ page: String(page) });
+    if (q) qs.set('q', q);
+    if (soup) qs.set('soup', soup);
+    if (style) qs.set('style', style);
+    const d = await api('/list?' + qs.toString());
     bankPage = d.page || 1;
     bankPages = d.pages || 1;
     $('bankList').innerHTML = (d.rows || []).map((r) =>
       '<div class="bank-row"><span class="chip">' + r.index + '</span>'
       + '<span class="bank-title">《' + escapeHtml(r.title) + '》</span>'
       + '<span class="bank-meta">' + '★'.repeat(r.stars) + '☆'.repeat(5 - r.stars) + ' ' + escapeHtml(r.kind)
-      + (r.rating ? ' · ' + r.rating + ' 分' : '') + '</span></div>').join('')
+      + (r.rating ? ' · ' + r.rating + ' 分' : '') + (r.author ? ' · ' + escapeHtml(r.author) : '') + '</span></div>').join('')
       || '<div class="hint-box">这一页没有了。</div>';
     $('bankPage').textContent = '第 ' + bankPage + ' / ' + bankPages + ' 页 · 共 ' + d.total + ' 道';
     $('bankPrev').disabled = bankPage <= 1;
@@ -720,6 +752,18 @@ async function loadBankList(page) {
 function openHistory() {
   let hist = [];
   try { hist = JSON.parse(localStorage.getItem('turtle_history') || '[]'); } catch {}
+  const achs = [];
+  const scored = hist.filter((h) => h.score !== undefined);
+  if (scored.length) achs.push('🐣 初入汤门');
+  if (scored.some((h) => (Number(h.score) || 0) >= 120)) achs.push('🍜 老饕');
+  if (scored.some((h) => h.rank === '汤神')) achs.push('👑 汤神');
+  if (scored.filter((h) => (Number(h.score) || 0) >= 100).length >= 3) achs.push('🔥 三连高分');
+  if (hist.length >= 10) achs.push('🎯 十局老手');
+  try {
+    const seen = JSON.parse(localStorage.getItem('turtle_themes_seen') || '[]');
+    if (seen.length >= 3) achs.push('🎨 主题收藏家');
+  } catch {}
+  $('achBox').innerHTML = achs.map((a) => '<span class="chip">' + a + '</span>').join('');
   if (!hist.length) {
     $('historyBox').innerHTML = '还没有战绩，先去开一局吧 🐳';
     return;
@@ -782,6 +826,80 @@ $('bankNext').onclick = () => loadBankList(Math.min(bankPages, bankPage + 1));
 $('btnHistory').onclick = () => { $('historyMask').classList.remove('hidden'); openHistory(); };
 $('btnSubmit').onclick = () => $('submitMask').classList.remove('hidden');
 $('sSubmit').onclick = submitForm;
+
+// ---------- 每日一题 / 分享 / 投稿状态 / 音效 ----------
+async function drawDaily() {
+  $('btnDaily').disabled = true;
+  try {
+    const d = await api('/daily', {});
+    renderGame(d.game);
+    toast('每日一题 · ' + d.daily);
+  } catch (e) { toast(e.message); }
+  $('btnDaily').disabled = false;
+}
+
+function shareLink() {
+  if (!title) return;
+  const url = new URL(location.href);
+  url.searchParams.set('puzzle', title);
+  url.searchParams.set('theme', theme);
+  const link = url.toString();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(() => toast('分享链接已复制')).catch(() => toast(link));
+  } else toast(link);
+}
+
+const STATUS_LABEL = { pending: '⏳ 待审', approved: '✅ 已通过', rejected: '❌ 已驳回' };
+async function checkStatus() {
+  const v = $('stId').value.trim();
+  if (!v) { toast('输入投稿编号或标题'); return; }
+  try {
+    const d = await api('/submit/status', { id: v, title: v });
+    if (!d.items || !d.items.length) { $('statusBox').textContent = '没查到这条投稿记录。'; return; }
+    $('statusBox').innerHTML = d.items.map((it) =>
+      '<div class="hist-row"><span class="hist-title">《' + escapeHtml(it.title) + '》</span>'
+      + '<span class="chip">' + (STATUS_LABEL[it.status] || it.status) + '</span></div>'
+      + (it.reason ? '<div class="hint-box">原因：' + escapeHtml(it.reason) + '</div>' : '')).join('');
+  } catch (e) { toast(e.message); }
+}
+
+let soundOn = localStorage.getItem('turtle_sound') !== '0';
+function beep(freq, dur, type) {
+  if (!soundOn) return;
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ctx = beep.ctx || (beep.ctx = new AC());
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type || 'sine';
+    o.frequency.value = freq;
+    g.gain.value = 0.05;
+    o.connect(g); g.connect(ctx.destination);
+    o.start(); o.stop(ctx.currentTime + (dur || 0.1));
+  } catch {}
+}
+function chime(kind) {
+  if (kind === 'guess' || kind === 'exhausted') {
+    beep(660, 0.1); setTimeout(() => beep(880, 0.12), 110); setTimeout(() => beep(1180, 0.2), 240);
+  } else if (kind === 'near') beep(540, 0.1);
+  else if (kind === 'yes') beep(760, 0.07);
+  else if (kind === 'no') beep(320, 0.07);
+}
+function refreshSoundBtn() { $('btnSound').textContent = soundOn ? '🔔' : '🔕'; }
+refreshSoundBtn();
+
+$('btnDaily').onclick = drawDaily;
+$('btnShare').onclick = shareLink;
+$('btnStatus').onclick = checkStatus;
+$('btnSound').onclick = () => { soundOn = !soundOn; localStorage.setItem('turtle_sound', soundOn ? '1' : '0'); refreshSoundBtn(); toast(soundOn ? '音效已开' : '音效已关'); };
+['bankQ', 'bankSoup', 'bankStyle'].forEach((id) => { $(id).onchange = () => loadBankList(1); });
+$('bankQ').onkeydown = (e) => { if (e.key === 'Enter') loadBankList(1); };
+if ('serviceWorker' in navigator) { navigator.serviceWorker.register('/sw.js').catch(() => {}); }
+
+const sharedPuzzle = new URLSearchParams(location.search).get('puzzle');
+if (sharedPuzzle) {
+  api('/draw', { title: sharedPuzzle }).then((d) => { renderGame(d.game); toast('已打开分享的题'); }).catch((e) => toast(e.message));
+}
 
 api('/health').then((d) => { $('sub').textContent = '题库 ' + d.bank + ' 道'; }).catch(() => { $('sub').textContent = '连不上引擎'; });
 </script>

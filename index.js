@@ -530,6 +530,29 @@ function reportPuzzle({ action = 'add', key, reason, by } = {}) {
 
 // ---------- 网页投稿（进待审队列，和投稿码同一个队列） ----------
 
+function loadSubmissions() {
+  return readJson(join(dataDir(), 'submissions.json'), { items: [] })
+}
+
+function saveSubmissions(data) {
+  writeJson(join(dataDir(), 'submissions.json'), data)
+}
+
+/** 审核后把记录里的状态从 pending 改成 approved / rejected（网页查状态用）。 */
+function markSubmission(title, status, reason) {
+  const data = loadSubmissions()
+  let changed = false
+  for (const it of data.items) {
+    if (it.title === title && it.status === 'pending') {
+      it.status = status
+      it.updated = Date.now()
+      if (reason) it.reason = String(reason).slice(0, 200)
+      changed = true
+    }
+  }
+  if (changed) saveSubmissions(data)
+}
+
 function submitPuzzle({ title, soup, style, difficulty, face, truth, hints, submitter, note } = {}) {
   const name = String(submitter || '匿名投稿').slice(0, 24)
   const hintList = Array.isArray(hints)
@@ -554,6 +577,13 @@ function submitPuzzle({ title, soup, style, difficulty, face, truth, hints, subm
   }
   pending.items.push(item)
   writeJson(pendingPath(), pending)
+  const subs = loadSubmissions()
+  subs.items.push({
+    id: item.id, title: puzzle.title, submitter: name,
+    note: item.note, at: item.at, status: 'pending', updated: item.at,
+  })
+  subs.items = subs.items.slice(-500)
+  saveSubmissions(subs)
   return { id: item.id, title: puzzle.title, pending: pending.items.length }
 }
 
@@ -1119,16 +1149,19 @@ export async function apply(ctx, config) {
         if (bank.puzzles.some((p) => p.title === item.puzzle.title)) {
           pending.items.splice(idx, 1)
           writeJson(pendingPath(), pending)
+          markSubmission(item.puzzle.title, 'rejected', '题库里已有同名题目')
           throw new Error('题库里已有同名题目，已从待审移除')
         }
         bank.puzzles.push(item.puzzle)
         writeJson(bankPath(), bank)
         pending.items.splice(idx, 1)
         writeJson(pendingPath(), pending)
+        markSubmission(item.puzzle.title, 'approved')
         return { done: `通过了《${item.puzzle.title}》，已入库。`, pending: pending.items.length, total: bank.puzzles.length, rows: [] }
       }
       pending.items.splice(idx, 1)
       writeJson(pendingPath(), pending)
+      markSubmission(item.puzzle.title, 'rejected', args.reason)
       return {
         done: `驳回了《${item.puzzle.title}》${args.reason ? `：${args.reason}` : ''}`,
         pending: pending.items.length,
@@ -1725,6 +1758,7 @@ export async function apply(ctx, config) {
         writeJson(bankPath(), bank)
         pending.items.splice(idx, 1)
         writeJson(pendingPath(), pending)
+        markSubmission(item.puzzle.title, 'approved')
         const rows = []
         if (item.issue) {
           try {
@@ -1738,6 +1772,7 @@ export async function apply(ctx, config) {
       }
       pending.items.splice(idx, 1)
       writeJson(pendingPath(), pending)
+      markSubmission(item.puzzle.title, 'rejected', args.reason)
       const rows = []
       if (item.issue) {
         try {

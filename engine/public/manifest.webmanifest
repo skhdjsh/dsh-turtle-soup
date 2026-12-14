@@ -1,0 +1,13 @@
+{
+  "name": "海龟汤 · 大肥鱼",
+  "short_name": "海龟汤",
+  "description": "大肥鱼主持的海龟汤",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EAF6FF",
+  "theme_color": "#4C8DF6",
+  "icons": [
+    { "src": "/assets/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/assets/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

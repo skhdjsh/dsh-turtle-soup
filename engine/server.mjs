@@ -127,6 +127,11 @@ const EXTRA_HINT_SYSTEM = `你在主持海龟汤。
 
 function drawPuzzle(body) {
   let pool = activeBank()
+  if (body.title) {
+    const hit = findByKey(pool, String(body.title))
+    if (!hit) throw new Error(`没找到这道题：${body.title}`)
+    return hit.puzzle
+  }
   const soup = String(body.soup || '').trim()
   const style = String(body.style || '').trim()
   const min = Number(body.minDifficulty) || 1
@@ -266,6 +271,17 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/health') {
       return send(res, 200, { ok: true, bank: activeBank().length, model: !!apiKey() })
     }
+
+    if (req.method === 'GET' && url.pathname === '/manifest.webmanifest') {
+      const buf = readFileSync(new URL('./public/manifest.webmanifest', import.meta.url))
+      res.writeHead(200, { 'content-type': 'application/manifest+json; charset=utf-8', 'content-length': buf.length })
+      return res.end(buf)
+    }
+    if (req.method === 'GET' && url.pathname === '/sw.js') {
+      const buf = readFileSync(new URL('./public/sw.js', import.meta.url))
+      res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'content-length': buf.length, 'service-worker-allowed': '/' })
+      return res.end(buf)
+    }
     if (req.method === 'GET' && url.pathname === '/bank') {
       const bank = activeBank()
       const byKind = {}
@@ -284,7 +300,13 @@ const server = createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/list') {
       const page = Math.max(1, Number(url.searchParams.get('page') || 1))
       const per = 12
-      const bank = activeBank()
+      const q = String(url.searchParams.get('q') || '').trim()
+      const soup = String(url.searchParams.get('soup') || '').trim()
+      const style = String(url.searchParams.get('style') || '').trim()
+      let bank = activeBank()
+      if (q) bank = bank.filter((p) => p.title.includes(q) || String(p.face || '').includes(q) || String(p.author || '').includes(q))
+      if (soup) bank = bank.filter((p) => p.soup === soup)
+      if (style) bank = bank.filter((p) => p.style === style)
       const rows = bank.slice((page - 1) * per, page * per).map((p, i) => ({
         index: (page - 1) * per + i + 1, title: p.title, stars: p.difficulty,
         kind: `${p.soup}·${p.style}`, author: p.author ?? '',
@@ -312,6 +334,28 @@ const server = createServer(async (req, res) => {
       all[userId] = g
       saveSessions(all)
       return send(res, 200, { ok: true, game: gameView(g) })
+    }
+
+    if (url.pathname === '/daily') {
+      const userId = userOf(req, body)
+      const bank = activeBank()
+      if (!bank.length) return send(res, 409, { ok: false, error: '题库空着' })
+      const now = new Date()
+      const day = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+      let h = 0
+      for (const ch of day) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+      const p = bank[h % bank.length]
+      const g = {
+        title: p.title, soup: p.soup, style: p.style, difficulty: p.difficulty,
+        face: p.face, truth: p.truth, hints: p.hints ?? [],
+        hintsUsed: 0, asked: 0, started: Date.now(), paused: false, daily: day,
+        budget: budgetOf(p.difficulty, { baseQuestions: 10, perStarQuestions: 6 }),
+        hintsAllowed: hintsAllowedFor(p.difficulty),
+      }
+      const all = loadSessions()
+      all[userId] = g
+      saveSessions(all)
+      return send(res, 200, { ok: true, daily: day, game: gameView(g) })
     }
 
     if (url.pathname === '/ask') {
@@ -433,6 +477,33 @@ const server = createServer(async (req, res) => {
         ...(q.count > 3 ? { average: Number(q.average.toFixed(1)) } : {}),
         likes: q.likes, dislikes: q.dislikes, lowRated: needsReview(target),
       })
+    }
+
+    if (url.pathname === '/submit/status') {
+      const id = String(body.id || '').trim()
+      const title = String(body.title || '').trim()
+      if (!id && !title) return send(res, 400, { ok: false, error: '给投稿编号或标题' })
+      const subs = readJson(join(dataDir(), 'submissions.json'), { items: [] })
+      const pending = readJson(join(dataDir(), 'pending.json'), { items: [] })
+      const bank = activeBank()
+      const list = (subs.items || []).filter((x) => (id && x.id === id) || (title && x.title === title)).slice(-10).reverse()
+      const out = list.map((x) => {
+        let status = x.status || 'pending'
+        if (status === 'pending') {
+          if (pending.items.some((p) => p.puzzle.title === x.title)) status = 'pending'
+          else if (bank.some((p) => p.title === x.title)) status = 'approved'
+          else status = 'rejected'
+        }
+        return { id: x.id, title: x.title, status, reason: x.reason || '', at: x.at || 0, updated: x.updated || 0 }
+      })
+      // 没在记录里但待审/题库里有的，也告诉它
+      if (!out.length) {
+        if (id && pending.items.some((p) => p.id === id)) {
+          const p = pending.items.find((p) => p.id === id)
+          out.push({ id: p.id, title: p.puzzle.title, status: 'pending', reason: '', at: p.at || 0, updated: p.at || 0 })
+        }
+      }
+      return send(res, 200, { ok: true, count: out.length, items: out })
     }
 
     if (url.pathname === '/submit') {
