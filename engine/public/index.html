@@ -178,6 +178,7 @@ function renderGame(g) {
   $('gKind').textContent = g.kind + ' ' + '★'.repeat(g.difficulty) + '☆'.repeat(5 - g.difficulty);
   $('gFace').textContent = g.face;
   $('log').innerHTML = '';
+  $('btnPause').textContent = '暂停';
   updateMeta(g);
 }
 
@@ -237,7 +238,6 @@ async function ask() {
     const v = VERDICT[d.verdict] || ['……', ''];
     if (d.verdict === 'guess') {
       addBubble(v[0], false, v[1]);
-      const truth = await api('/end', { reveal: true }).catch(() => null);
       showResult({ score: d.score, rank: d.rank, asked: d.asked, seconds: d.seconds, truth: d.truth });
       return;
     }
@@ -249,14 +249,15 @@ async function ask() {
 }
 
 async function hint() {
-  try { const d = await api('/hint'); addBubble('提示：' + d.hint, false); updateMeta({ ...game, hintsLeft: (d.allowed || 0) - d.used, hintsUnlimited: !d.allowed, budgetLeft: game.budgetLeft, questionsUnlimited: game.questionsUnlimited }); }
+  try { const d = await api('/hint', {}); addBubble('提示：' + d.hint, false); updateMeta({ ...game, hintsLeft: (d.allowed || 0) - d.used, hintsUnlimited: !d.allowed, budgetLeft: game.budgetLeft, questionsUnlimited: game.questionsUnlimited }); }
   catch (e) { toast(e.message); }
 }
 
 async function pause() {
   try {
-    const d = await api(game.paused ? '/resume' : '/pause');
+    const d = await api(game.paused ? '/resume' : '/pause', {});
     game = { ...game, paused: d.paused };
+    $('btnPause').textContent = d.paused ? '继续' : '暂停';
     updateMeta(game);
     toast(d.paused ? '已暂停，闲聊不再当提问' : '继续');
   } catch (e) { toast(e.message); }
