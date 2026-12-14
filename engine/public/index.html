@@ -24,6 +24,7 @@
     --shadow: rgba(0, 0, 0, .35);
     --btn1: #d8a46b; --btn2: #b98b52; --btn-text: #241a10;
     --deco1: rgba(216, 164, 107, .10); --deco2: rgba(216, 164, 107, .06);
+    --card-border: #1c1916;
   }
   /* ===== 大肥鱼主题（海蓝） ===== */
   body[data-theme="dafeiyu"] {
@@ -41,6 +42,7 @@
     --shadow: rgba(76, 141, 246, .13);
     --btn1: #5F9BFF; --btn2: #3F7BEF; --btn-text: #fff;
     --deco1: rgba(140, 190, 255, .30); --deco2: rgba(180, 220, 255, .26);
+    --card-border: #FFFFFF;
   }
   /* ===== 菲比啾比主题（金白 + 浅蓝） ===== */
   body[data-theme="phoebe"] {
@@ -58,6 +60,7 @@
     --shadow: rgba(201, 162, 74, .20);
     --btn1: #E2BC6A; --btn2: #C9A24A; --btn-text: #fff;
     --deco1: rgba(255, 215, 140, .38); --deco2: rgba(170, 200, 255, .32);
+    --card-border: #F2E5C8;
   }
 
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -98,7 +101,7 @@
   .theme-switch button:hover { filter: brightness(1.04); }
 
   .card {
-    background: var(--card); border: 1.5px solid var(--card); border-radius: var(--radius);
+    background: var(--card); border: 1.5px solid var(--card-border); border-radius: var(--radius);
     padding: 18px; margin-bottom: 14px;
     box-shadow: 0 10px 28px var(--shadow);
     transition: background .3s ease, border-color .3s ease;
@@ -334,7 +337,7 @@ const API = '';
 const THEMES = {
   default: { label: '默认', avatar: 'assets/default.svg', chibi: 'assets/default.svg', host: '主持人', icon: '🍲' },
   dafeiyu: { label: '大肥鱼', avatar: 'assets/avatar.png', chibi: 'assets/dafeiyu.png', host: '大肥鱼', icon: '🐳' },
-  phoebe: { label: '菲比啾比', avatar: 'assets/phoebe.svg', chibi: 'assets/phoebe.svg', host: '菲比啾比', icon: '🕊️' },
+  phoebe: { label: '菲比啾比', avatar: 'assets/phoebe-avatar.png', chibi: 'assets/phoebe.png', host: '菲比啾比', icon: '🕊️' },
 };
 let theme = new URLSearchParams(location.search).get('theme') || localStorage.getItem('turtle_theme') || 'dafeiyu';
 let AVATAR = THEMES[theme] ? THEMES[theme].avatar : THEMES.dafeiyu.avatar;
@@ -539,6 +542,7 @@ async function makeCardImage() {
         asked: lastResult?.asked ?? 0,
         seconds: lastResult?.seconds ?? 0,
         verdict: lastResult?.truth ? '汤底已揭晓' : '未揭晓',
+        theme: theme,
       }),
     });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '生成失败');

@@ -1793,6 +1793,7 @@ export async function apply(ctx, config) {
       difficulty: { type: 'integer', description: '几星；不填按题库里的算' },
       kind: { type: 'string', description: '类型，如 红汤·本格；不填按题库里的算' },
       verdict: { type: 'string', description: '一句话，比如 猜中了 / 揭晓了' },
+      theme: { type: 'string', enum: ['default', 'dafeiyu', 'phoebe'], description: '卡片主题，默认 default' },
     },
     output: {
       schema: {
@@ -1817,6 +1818,7 @@ export async function apply(ctx, config) {
         seconds: Number(args.seconds) || 0,
         hintsUsed: Number(args.hintsUsed) || 0,
         verdict: args.verdict || '',
+        theme: args.theme || 'default',
       }, cfg)
       return { file, message: `战报卡片已生成：《${args.title}》` }
     },
