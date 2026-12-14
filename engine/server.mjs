@@ -10,6 +10,7 @@
  * 汤底只留在服务端，绝不下发给客户端。
  */
 import { createServer } from 'node:http'
+import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -17,6 +18,7 @@ import {
   dataDir, readJson, writeJson, activeBank, findByKey, stars, budgetOf,
   hintsAllowedFor, clamp, qualityOf, needsReview, weightedPick, scoreOf, loadBank,
   calibratePuzzles, reportPuzzle, makeCard, submitPuzzle,
+  loadPending, pendingPath, markSubmission,
 } from '../index.js'
 
 const PORT = Number(process.env.PORT || 8800)
@@ -32,7 +34,118 @@ const loadSessions = () => readJson(SESSIONS(), {})
 const saveSessions = (s) => writeJson(SESSIONS(), s)
 const loadLedger = () => readJson(LEDGER(), {})
 
+// ---------- 账号 ----------
+
+const USERS = () => join(dataDir(), 'users.json')
+const AUTH_SECRET = () => join(dataDir(), 'auth-secret.json')
+const loadUsers = () => readJson(USERS(), { users: [] })
+const saveUsers = (data) => writeJson(USERS(), data)
+
+let cachedSecret = ''
+function authSecret() {
+  if (cachedSecret) return cachedSecret
+  const saved = readJson(AUTH_SECRET(), null)
+  if (saved && saved.secret) return (cachedSecret = saved.secret)
+  const s = randomBytes(32).toString('hex')
+  writeJson(AUTH_SECRET(), { secret: s })
+  return (cachedSecret = s)
+}
+
+function hashPassword(password, salt = randomBytes(16).toString('hex')) {
+  return { salt, hash: scryptSync(String(password), salt, 32).toString('hex') }
+}
+
+function checkPassword(user, password) {
+  try {
+    const actual = scryptSync(String(password), user.salt, 32)
+    const expect = Buffer.from(user.hash, 'hex')
+    return actual.length === expect.length && timingSafeEqual(actual, expect)
+  } catch {
+    return false
+  }
+}
+
+function publicUser(u) {
+  return {
+    id: u.id, username: u.username, role: u.role, createdAt: u.createdAt,
+    games: u.games || 0, solved: u.solved || 0, best: u.best || 0,
+  }
+}
+
+function signToken(user) {
+  const payload = Buffer.from(JSON.stringify({
+    uid: user.id, role: user.role, exp: Date.now() + 30 * 86400_000,
+  })).toString('base64url')
+  const sig = createHmac('sha256', authSecret()).update(payload).digest('base64url')
+  return `${payload}.${sig}`
+}
+
+function verifyToken(token) {
+  try {
+    const [payload, sig] = String(token || '').split('.')
+    if (!payload || !sig) return null
+    const expect = createHmac('sha256', authSecret()).update(payload).digest('base64url')
+    if (sig.length !== expect.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(expect))) return null
+    const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+    if (!data?.exp || data.exp < Date.now()) return null
+    return data
+  } catch {
+    return null
+  }
+}
+
+function authAccount(req) {
+  const h = String(req.headers.authorization || '')
+  if (!h.startsWith('Bearer ')) return null
+  const data = verifyToken(h.slice(7).trim())
+  if (!data) return null
+  return loadUsers().users.find((u) => u.id === data.uid) || null
+}
+
+function requireAdmin(req, res) {
+  const u = authAccount(req)
+  if (!u || u.role !== 'admin') {
+    send(res, 403, { ok: false, error: '需要管理员账号' })
+    return null
+  }
+  return u
+}
+
+function ensureAdmin() {
+  const data = loadUsers()
+  if (data.users.some((u) => u.role === 'admin')) return
+  const username = process.env.TURTLE_ADMIN_USER || 'admin'
+  const password = process.env.TURTLE_ADMIN_PASSWORD || randomBytes(6).toString('base64url')
+  const { salt, hash } = hashPassword(password)
+  data.users.push({
+    id: 'u-' + randomUUID().slice(0, 8), username, role: 'admin', salt, hash,
+    createdAt: Date.now(), games: 0, solved: 0, best: 0, history: [],
+  })
+  saveUsers(data)
+  if (!process.env.TURTLE_ADMIN_PASSWORD) {
+    writeJson(join(dataDir(), 'admin-initial.json'), { username, password, at: Date.now() })
+    console.log(`[admin] 初始管理员已创建：${username} / ${password}（也写进了 admin-initial.json）`)
+  }
+}
+
+function recordAccountGame(accountId, rec) {
+  if (!accountId) return
+  const data = loadUsers()
+  const u = data.users.find((x) => x.id === accountId)
+  if (!u) return
+  u.games = (u.games || 0) + 1
+  if (rec.completeness >= 0.85) u.solved = (u.solved || 0) + 1
+  if (Number(rec.score) > (u.best || 0)) u.best = Number(rec.score)
+  u.history = [...(u.history || []), {
+    title: rec.title, score: rec.score, rank: rec.rank, asked: rec.asked,
+    seconds: rec.seconds, at: Date.now(),
+  }].slice(-50)
+  saveUsers(data)
+}
+
 function userOf(req, body) {
+  const acc = authAccount(req)
+  if (acc) return `acc:${acc.id}`
   const id = String(body?.userId || req.headers['x-user-id'] || '').trim()
   if (!id || id.length > 64) throw new Error('缺 userId')
   return id
@@ -161,6 +274,7 @@ function gameView(g) {
 }
 
 function finishScore(g, completeness) {
+  const seconds = Math.round((Date.now() - g.started) / 1000)
   const { score, rank } = scoreOf({
     stars: g.difficulty,
     completeness,
@@ -168,7 +282,7 @@ function finishScore(g, completeness) {
     budget: g.budget,
     hintsUsed: g.hintsUsed,
     hintsAllowed: g.hintsAllowed,
-    seconds: Math.round((Date.now() - g.started) / 1000),
+    seconds,
     unlimitedQuestions: g.budget <= 0,
     unlimitedHints: g.hintsAllowed <= 0,
   })
@@ -179,10 +293,13 @@ function finishScore(g, completeness) {
   saved.recent = [...(saved.recent ?? []), {
     title: g.title, solved: completeness >= 0.85, asked: g.asked,
     budget: Number(g.budget) || 0,
-    seconds: Math.round((Date.now() - g.started) / 1000),
+    seconds,
     difficulty: g.difficulty, score, rank, at: Date.now(),
   }].slice(-200)
   writeJson(file, saved)
+  recordAccountGame(g.accountId, {
+    title: g.title, score, rank, asked: g.asked, seconds, completeness,
+  })
   return { score, rank }
 }
 
@@ -240,6 +357,8 @@ function readBody(req) {
     req.on('error', reject)
   })
 }
+
+ensureAdmin()
 
 const server = createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return send(res, 204, {})
@@ -315,8 +434,68 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { ok: true, page, pages: Math.max(1, Math.ceil(bank.length / per)), total: bank.length, rows })
     }
 
+    if (req.method === 'GET' && url.pathname === '/auth/me') {
+      const u = authAccount(req)
+      if (!u) return send(res, 401, { ok: false, error: '未登录' })
+      return send(res, 200, {
+        ok: true, user: publicUser(u),
+        history: (u.history || []).slice().reverse(),
+      })
+    }
+
+    if (req.method === 'GET' && url.pathname === '/admin/pending') {
+      if (!requireAdmin(req, res)) return
+      const pending = loadPending()
+      return send(res, 200, {
+        ok: true,
+        items: pending.items.map((it) => ({
+          id: it.id, title: it.puzzle.title, submitter: it.submitter, note: it.note, at: it.at,
+          soup: it.puzzle.soup, style: it.puzzle.style, difficulty: it.puzzle.difficulty,
+          face: it.puzzle.face, truth: it.puzzle.truth, hints: it.puzzle.hints || [],
+        })),
+      })
+    }
+
+    if (req.method === 'GET' && url.pathname === '/admin/users') {
+      if (!requireAdmin(req, res)) return
+      const users = loadUsers().users.map(publicUser)
+      return send(res, 200, { ok: true, users })
+    }
+
     if (req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' })
     const body = await readBody(req)
+
+    if (url.pathname === '/auth/register') {
+      const username = String(body.username || '').trim()
+      const password = String(body.password || '')
+      if (!/^[\w\u4e00-\u9fa5-]{2,20}$/.test(username)) return send(res, 400, { ok: false, error: '用户名 2-20 位，字母数字中文下划线' })
+      if (password.length < 6 || password.length > 64) return send(res, 400, { ok: false, error: '密码至少 6 位' })
+      const data = loadUsers()
+      if (data.users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+        return send(res, 409, { ok: false, error: '用户名已存在' })
+      }
+      const { salt, hash } = hashPassword(password)
+      const user = {
+        id: 'u-' + randomUUID().slice(0, 8), username, role: 'user', salt, hash,
+        createdAt: Date.now(), games: 0, solved: 0, best: 0, history: [],
+      }
+      data.users.push(user)
+      saveUsers(data)
+      return send(res, 200, { ok: true, token: signToken(user), user: publicUser(user) })
+    }
+
+    if (url.pathname === '/auth/login') {
+      const username = String(body.username || '').trim()
+      const password = String(body.password || '')
+      const data = loadUsers()
+      const user = data.users.find((u) => u.username.toLowerCase() === username.toLowerCase())
+      if (!user || !checkPassword(user, password)) return send(res, 401, { ok: false, error: '用户名或密码不对' })
+      user.lastLogin = Date.now()
+      saveUsers(data)
+      return send(res, 200, { ok: true, token: signToken(user), user: publicUser(user) })
+    }
+
+    if (url.pathname === '/auth/logout') return send(res, 200, { ok: true })
 
     if (url.pathname === '/draw') {
       const userId = userOf(req, body)
@@ -330,6 +509,8 @@ const server = createServer(async (req, res) => {
         budget: unlimitedQ ? 0 : budgetOf(p.difficulty, { baseQuestions: 10, perStarQuestions: 6 }),
         hintsAllowed: unlimitedH ? 0 : hintsAllowedFor(p.difficulty),
       }
+      const account = authAccount(req)
+      if (account) g.accountId = account.id
       const all = loadSessions()
       all[userId] = g
       saveSessions(all)
@@ -352,6 +533,8 @@ const server = createServer(async (req, res) => {
         budget: budgetOf(p.difficulty, { baseQuestions: 10, perStarQuestions: 6 }),
         hintsAllowed: hintsAllowedFor(p.difficulty),
       }
+      const account = authAccount(req)
+      if (account) g.accountId = account.id
       const all = loadSessions()
       all[userId] = g
       saveSessions(all)
@@ -517,18 +700,48 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { ok: true, ...out })
     }
 
+    if (url.pathname === '/admin/review') {
+      if (!requireAdmin(req, res)) return
+      const pending = loadPending()
+      const key = String(body.id || '').trim()
+      const idx = pending.items.findIndex((it) => it.id === key || it.puzzle.title === key)
+      if (idx < 0) return send(res, 404, { ok: false, error: '待审里没有这条' })
+      const item = pending.items[idx]
+      if (body.action === 'approve') {
+        const bank = loadBank()
+        if (bank.puzzles.some((p) => p.title === item.puzzle.title)) {
+          pending.items.splice(idx, 1)
+          writeJson(pendingPath(), pending)
+          markSubmission(item.puzzle.title, 'rejected', '题库里已有同名题目')
+          return send(res, 409, { ok: false, error: '题库里已有同名题目，已从待审移除' })
+        }
+        bank.puzzles.push(item.puzzle)
+        writeJson(join(dataDir(), 'bank.json'), bank)
+        pending.items.splice(idx, 1)
+        writeJson(pendingPath(), pending)
+        markSubmission(item.puzzle.title, 'approved')
+        return send(res, 200, { ok: true, done: `通过了《${item.puzzle.title}》，已入库。`, title: item.puzzle.title })
+      }
+      pending.items.splice(idx, 1)
+      writeJson(pendingPath(), pending)
+      markSubmission(item.puzzle.title, 'rejected', body.reason)
+      return send(res, 200, { ok: true, done: `驳回了《${item.puzzle.title}》。`, title: item.puzzle.title })
+    }
+
     if (url.pathname === '/report') {
       const action = String(body.action || 'add')
+      if (action === 'clear' && !requireAdmin(req, res)) return
       const out = reportPuzzle({
         action,
         key: body.key,
         reason: body.reason,
-        by: body.by || (action === 'add' ? userOf(req, body) : ''),
+        by: body.by || (action === 'add' ? (authAccount(req)?.username || userOf(req, body)) : ''),
       })
       return send(res, 200, { ok: true, ...out })
     }
 
     if (url.pathname === '/calibrate') {
+      if (!requireAdmin(req, res)) return
       const apply = body.action === 'run' || body.run === true
       const { changed, rows } = calibratePuzzles({ apply, minGames: Math.max(3, Number(body.minGames) || 5) })
       return send(res, 200, {

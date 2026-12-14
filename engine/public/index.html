@@ -172,7 +172,7 @@
   .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
   label { display: block; font-size: 12px; color: var(--dim); margin: 0 0 5px 4px; font-weight: 600; }
-  select, input[type=text] {
+  select, input[type=text], input[type=password] {
     width: 100%; border: 1.5px solid var(--line); background: var(--input);
     border-radius: 13px; padding: 11px 12px; font-size: 15px; color: var(--text);
     outline: none; font-family: inherit; -webkit-appearance: none; appearance: none;
@@ -302,6 +302,8 @@
       </div>
     </div>
     <div class="top-actions">
+      <button id="btnLogin" type="button">👤 登录</button>
+      <button id="btnAdmin" type="button" class="hidden">🛠 管理</button>
       <button id="btnSound" type="button" title="音效">🔔</button>
       <button id="btnBank" type="button">📚 题库</button>
       <button id="btnHistory" type="button">🏆 战绩</button>
@@ -453,6 +455,33 @@
   </div>
 </div>
 
+<!-- 账号 -->
+<div class="modal-mask hidden" id="accountMask">
+  <div class="modal">
+    <h2>账号 <button class="close" data-close="accountMask" type="button">✕</button></h2>
+    <div id="accountBox"></div>
+  </div>
+</div>
+
+<!-- 管理台 -->
+<div class="modal-mask hidden" id="adminMask">
+  <div class="modal">
+    <h2>管理台 <button class="close" data-close="adminMask" type="button">✕</button></h2>
+    <div class="rate-label">待审投稿</div>
+    <div id="adminPending" class="hint-box">加载中…</div>
+    <div class="rate-box"><div class="rate-label">举报</div><div id="adminReports" class="hint-box"></div></div>
+    <div class="rate-box">
+      <div class="rate-label">难度校准</div>
+      <div class="acts">
+        <button class="ghost" id="btnCalStatus" type="button">预览</button>
+        <button class="ghost" id="btnCalRun" type="button">应用</button>
+      </div>
+      <div id="adminCal" class="hint-box"></div>
+    </div>
+    <div class="rate-box"><div class="rate-label">用户</div><div id="adminUsers" class="hint-box"></div></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -468,6 +497,9 @@ let AVATAR = THEMES[theme] ? THEMES[theme].avatar : THEMES.dafeiyu.avatar;
 let userId = localStorage.getItem('turtle_uid');
 if (!userId) { userId = 'u-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); localStorage.setItem('turtle_uid', userId); }
 let game = null, title = null, lastResult = null, lastMeta = null;
+let token = localStorage.getItem('turtle_token') || '';
+let account = null;
+let accountHistory = [];
 
 const $ = (id) => document.getElementById(id);
 const toast = (msg) => { const t = $('toast'); t.textContent = msg; t.classList.add('on'); setTimeout(() => t.classList.remove('on'), 1800); };
@@ -497,8 +529,9 @@ document.addEventListener('click', () => $('themeMenu').classList.add('hidden'))
 applyTheme(theme);
 
 async function api(path, payload) {
-  const opt = payload === undefined ? {} : {
-    method: 'POST', headers: { 'content-type': 'application/json' },
+  const auth = token ? { authorization: 'Bearer ' + token } : {};
+  const opt = payload === undefined ? { headers: auth } : {
+    method: 'POST', headers: { ...auth, 'content-type': 'application/json' },
     body: JSON.stringify({ userId, ...payload }),
   };
   const r = await fetch(API + path, opt);
@@ -568,13 +601,7 @@ function updateMeta(g) {
 
 function showResult(data) {
   lastResult = data;
-  if (data.score !== undefined) {
-    try {
-      const hist = JSON.parse(localStorage.getItem('turtle_history') || '[]');
-      hist.unshift({ title: lastMeta?.title || title || '', score: data.score, rank: data.rank || '', asked: data.asked || 0, seconds: data.seconds || 0, at: Date.now() });
-      localStorage.setItem('turtle_history', JSON.stringify(hist.slice(0, 50)));
-    } catch {}
-  }
+  if (data.score !== undefined && token) refreshAccount();
   $('game').classList.add('hidden');
   $('result').classList.remove('hidden');
   $('cardBox').classList.add('hidden');
@@ -750,14 +777,18 @@ async function loadBankList(page) {
 }
 
 function openHistory() {
-  let hist = [];
-  try { hist = JSON.parse(localStorage.getItem('turtle_history') || '[]'); } catch {}
+  if (!account) {
+    $('achBox').innerHTML = '';
+    $('historyBox').innerHTML = '登录后才会保存战绩。<br><button class="ghost" id="histLogin" style="margin-top:10px" type="button">去登录 / 注册</button>';
+    $('histLogin').onclick = () => { $('historyMask').classList.add('hidden'); $('accountMask').classList.remove('hidden'); renderAccount(); };
+    return;
+  }
+  const hist = accountHistory || [];
   const achs = [];
-  const scored = hist.filter((h) => h.score !== undefined);
-  if (scored.length) achs.push('🐣 初入汤门');
-  if (scored.some((h) => (Number(h.score) || 0) >= 120)) achs.push('🍜 老饕');
-  if (scored.some((h) => h.rank === '汤神')) achs.push('👑 汤神');
-  if (scored.filter((h) => (Number(h.score) || 0) >= 100).length >= 3) achs.push('🔥 三连高分');
+  if (hist.length) achs.push('🐣 初入汤门');
+  if (hist.some((h) => (Number(h.score) || 0) >= 120)) achs.push('🍜 老饕');
+  if (hist.some((h) => h.rank === '汤神')) achs.push('👑 汤神');
+  if (hist.filter((h) => (Number(h.score) || 0) >= 100).length >= 3) achs.push('🔥 三连高分');
   if (hist.length >= 10) achs.push('🎯 十局老手');
   try {
     const seen = JSON.parse(localStorage.getItem('turtle_themes_seen') || '[]');
@@ -765,12 +796,11 @@ function openHistory() {
   } catch {}
   $('achBox').innerHTML = achs.map((a) => '<span class="chip">' + a + '</span>').join('');
   if (!hist.length) {
-    $('historyBox').innerHTML = '还没有战绩，先去开一局吧 🐳';
+    $('historyBox').innerHTML = '账号里还没有战绩，先去开一局吧 🐳';
     return;
   }
-  const best = Math.max(...hist.map((h) => Number(h.score) || 0));
   $('historyBox').innerHTML =
-    '<div class="hint-box" style="margin:0 0 8px">共 ' + hist.length + ' 局，最高分 <b>' + best + '</b></div>'
+    '<div class="hint-box" style="margin:0 0 8px">' + escapeHtml(account.username) + ' · 共 ' + (account.games || 0) + ' 局 · 最高分 <b>' + (account.best || 0) + '</b></div>'
     + hist.slice(0, 20).map((h) =>
       '<div class="hist-row"><span class="hist-title">《' + escapeHtml(h.title) + '》</span>'
       + '<span class="chip">' + escapeHtml(h.rank || '') + '</span>'
@@ -800,6 +830,138 @@ async function submitForm() {
   $('sSubmit').disabled = false;
 }
 
+// ---------- 账号 ----------
+function renderAccount() {
+  if (account) {
+    $('accountBox').innerHTML =
+      '<div class="hint-box">当前账号：<b>' + escapeHtml(account.username) + '</b>' + (account.role === 'admin' ? '（管理员）' : '') + '</div>'
+      + '<div class="stats-row"><span class="chip">玩了 ' + (account.games || 0) + ' 局</span>'
+      + '<span class="chip">猜中 ' + (account.solved || 0) + ' 次</span>'
+      + '<span class="chip">最高分 ' + (account.best || 0) + '</span></div>'
+      + '<button class="ghost wide" id="accLogout" style="margin-top:14px" type="button">退出登录</button>';
+    $('accLogout').onclick = logout;
+  } else {
+    $('accountBox').innerHTML =
+      '<div class="rate-label">登录</div>'
+      + '<input type="text" id="accUser" placeholder="用户名" maxlength="20">'
+      + '<div style="height:8px"></div>'
+      + '<input type="password" id="accPass" placeholder="密码（至少 6 位）" maxlength="64">'
+      + '<div class="acts" style="margin-top:12px">'
+      + '<button class="primary" id="accLogin" type="button">登录</button>'
+      + '<button class="ghost" id="accRegister" type="button">注册新账号</button></div>'
+      + '<div class="hint-box">登录后战绩会存进账号；不登录也能玩，但不保存战绩。</div>';
+    $('accLogin').onclick = () => authDo('login');
+    $('accRegister').onclick = () => authDo('register');
+  }
+  $('btnLogin').textContent = account ? '👤 ' + account.username : '👤 登录';
+  $('btnAdmin').classList.toggle('hidden', !(account && account.role === 'admin'));
+}
+
+async function authDo(kind) {
+  const username = $('accUser').value.trim();
+  const password = $('accPass').value;
+  if (!username || !password) { toast('输入用户名和密码'); return; }
+  try {
+    const d = await api('/auth/' + kind, { username, password });
+    token = d.token;
+    localStorage.setItem('turtle_token', token);
+    account = d.user;
+    renderAccount();
+    await refreshAccount();
+    $('accountMask').classList.add('hidden');
+    toast(kind === 'login' ? '已登录：' + account.username : '注册成功：' + account.username);
+  } catch (e) { toast(e.message); }
+}
+
+async function refreshAccount() {
+  if (!token) { account = null; accountHistory = []; renderAccount(); return; }
+  try {
+    const d = await api('/auth/me');
+    account = d.user;
+    accountHistory = d.history || [];
+    renderAccount();
+  } catch {
+    token = '';
+    localStorage.removeItem('turtle_token');
+    account = null;
+    accountHistory = [];
+    renderAccount();
+  }
+}
+
+async function logout() {
+  try { await api('/auth/logout', {}); } catch {}
+  token = '';
+  localStorage.removeItem('turtle_token');
+  account = null;
+  accountHistory = [];
+  renderAccount();
+  $('accountMask').classList.add('hidden');
+  toast('已退出登录');
+}
+
+// ---------- 管理台 ----------
+async function adminReview(id, action) {
+  let reason = '';
+  if (action === 'reject') {
+    const r = prompt('驳回理由（可留空）', '');
+    if (r === null) return;
+    reason = r;
+  }
+  try {
+    const d = await api('/admin/review', { id, action, reason });
+    toast(d.done || '已完成');
+    await loadAdmin();
+  } catch (e) { toast(e.message); }
+}
+
+async function loadAdmin() {
+  try {
+    const d = await api('/admin/pending');
+    const items = d.items || [];
+    $('adminPending').innerHTML = items.length ? items.map((it) =>
+      '<div class="bank-row" style="flex-direction:column;align-items:flex-start">'
+      + '<div style="display:flex;gap:8px;align-items:center;width:100%"><b>《' + escapeHtml(it.title) + '》</b>'
+      + '<span class="chip">' + escapeHtml(it.soup + '·' + it.style) + '</span>'
+      + '<span class="hint-box" style="margin:0">' + escapeHtml(it.submitter || '匿名') + '</span></div>'
+      + '<div class="hint-box" style="margin:4px 0">汤面：' + escapeHtml(it.face) + '</div>'
+      + '<div class="hint-box" style="margin:0">汤底：' + escapeHtml(it.truth) + '</div>'
+      + '<div class="acts"><button class="primary" data-approve="' + escapeHtml(it.id) + '" type="button">通过</button>'
+      + '<button class="ghost" data-reject="' + escapeHtml(it.id) + '" type="button">驳回</button></div></div>').join('') : '暂无待审投稿。';
+    document.querySelectorAll('[data-approve]').forEach((b) => { b.onclick = () => adminReview(b.dataset.approve, 'approve'); });
+    document.querySelectorAll('[data-reject]').forEach((b) => { b.onclick = () => adminReview(b.dataset.reject, 'reject'); });
+
+    const r = await api('/report', { action: 'list' });
+    const titles = r.reported || [];
+    $('adminReports').innerHTML = titles.length ? titles.map((t) =>
+      '<div class="hist-row"><span class="hist-title">《' + escapeHtml(t) + '》</span>'
+      + '<button class="ghost" data-clear="' + escapeHtml(t) + '" type="button">清除举报</button></div>').join('') : '暂无举报。';
+    document.querySelectorAll('[data-clear]').forEach((b) => {
+      b.onclick = async () => {
+        try {
+          const rr = await api('/report', { action: 'clear', key: b.dataset.clear });
+          toast(rr.message || '已清除');
+          await loadAdmin();
+        } catch (e) { toast(e.message); }
+      };
+    });
+
+    const u = await api('/admin/users');
+    $('adminUsers').innerHTML = (u.users || []).map((x) =>
+      '<div class="hist-row"><span class="hist-title">' + escapeHtml(x.username) + (x.role === 'admin' ? ' 👑' : '') + '</span>'
+      + '<span class="hint-box" style="margin:0">' + (x.games || 0) + ' 局 · 最高 ' + (x.best || 0) + '</span></div>').join('') || '暂无用户。';
+  } catch (e) { toast(e.message); }
+}
+
+async function adminCal(apply) {
+  try {
+    const d = await api('/calibrate', { action: apply ? 'run' : 'status' });
+    $('adminCal').innerHTML = d.rows.length ? d.rows.map((r) =>
+      '<div class="hint-box" style="margin:4px 0">《' + escapeHtml(r.title) + '》' + r.from + '★→' + r.to + '★（' + r.games + ' 局）</div>').join('') : '还没有题攒够对局数据（每题至少 5 局）。';
+    toast(apply ? ('已校准 ' + (d.changed || 0) + ' 道') : '预览完成');
+  } catch (e) { toast(e.message); }
+}
+
 document.querySelectorAll('[data-close]').forEach((b) => { b.onclick = () => $(b.dataset.close).classList.add('hidden'); });
 document.querySelectorAll('.modal-mask').forEach((m) => {
   m.addEventListener('click', (e) => { if (e.target === m) m.classList.add('hidden'); });
@@ -826,6 +988,10 @@ $('bankNext').onclick = () => loadBankList(Math.min(bankPages, bankPage + 1));
 $('btnHistory').onclick = () => { $('historyMask').classList.remove('hidden'); openHistory(); };
 $('btnSubmit').onclick = () => $('submitMask').classList.remove('hidden');
 $('sSubmit').onclick = submitForm;
+$('btnLogin').onclick = () => { $('accountMask').classList.remove('hidden'); renderAccount(); };
+$('btnAdmin').onclick = () => { $('adminMask').classList.remove('hidden'); loadAdmin(); };
+$('btnCalStatus').onclick = () => adminCal(false);
+$('btnCalRun').onclick = () => adminCal(true);
 
 // ---------- 每日一题 / 分享 / 投稿状态 / 音效 ----------
 async function drawDaily() {
@@ -902,6 +1068,7 @@ if (sharedPuzzle) {
 }
 
 api('/health').then((d) => { $('sub').textContent = '题库 ' + d.bank + ' 道'; }).catch(() => { $('sub').textContent = '连不上引擎'; });
+refreshAccount();
 </script>
 </body>
 </html>

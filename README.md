@@ -55,7 +55,7 @@ PUBLIC=1 node engine/server.mjs   # 监听 0.0.0.0（给隧道或 VPS 用）
 - 评分按 userId 去重，一个人只能评一次
 - 判题和现编提示走 DeepSeek，key 从 DEEPSEEK_KEY 环境变量或 C:\dafeiyu\private\deepseek-key.txt 读
 
-接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status。
+接口：/health /bank /list /draw /daily /ask /hint /pause /resume /end /rate /report /calibrate /card /submit /submit/status；账号 /auth/register /auth/login /auth/me；管理 /admin/pending /admin/review /admin/users。
 
 ## 配置
 

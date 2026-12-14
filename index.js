@@ -2002,5 +2002,5 @@ export {
   clamp, qualityOf, needsReview, weightedPick, scoreOf, rankOf, normalize, loadBank,
   activeBank, findByKey, idOf, encodeCode, decodeCode, SOUPS, STYLES,
   calibratePuzzles, reportPuzzle, makeCard,
-  submitPuzzle,
+  submitPuzzle, loadPending, pendingPath, markSubmission,
 }
