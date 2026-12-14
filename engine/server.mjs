@@ -249,6 +249,20 @@ const server = createServer(async (req, res) => {
       return res.end(html)
     }
 
+    if (req.method === 'GET' && url.pathname.startsWith('/assets/')) {
+      const name = url.pathname.slice('/assets/'.length)
+      if (!/^[A-Za-z0-9._-]+$/.test(name)) return send(res, 404, { ok: false, error: 'not found' })
+      const file = new URL(`./public/assets/${name}`, import.meta.url)
+      if (!existsSync(file)) return send(res, 404, { ok: false, error: 'not found' })
+      const type = name.endsWith('.png') ? 'image/png'
+        : name.endsWith('.svg') ? 'image/svg+xml'
+          : name.endsWith('.jpg') || name.endsWith('.jpeg') ? 'image/jpeg'
+            : 'application/octet-stream'
+      const buf = readFileSync(file)
+      res.writeHead(200, { 'content-type': type, 'content-length': buf.length, 'cache-control': 'max-age=3600' })
+      return res.end(buf)
+    }
+
     if (req.method === 'GET' && url.pathname === '/health') {
       return send(res, 200, { ok: true, bank: activeBank().length, model: !!apiKey() })
     }
